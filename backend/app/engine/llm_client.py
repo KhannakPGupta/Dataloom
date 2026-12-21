@@ -1,0 +1,755 @@
+"""Modular AI layer: Google Gemini structured outputs + domain-agnostic Mock Mode."""
+
+from abc import ABC, abstractmethod
+import json
+import re
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+from app.config import Settings
+from app.models.research import (
+    ColumnSchema,
+    ColumnType,
+    DatasetSchema,
+    PageKind,
+    PageSnapshot,
+    ResearchPlan,
+    ResearchStepPlan,
+)
+
+
+# --- Internal Structured Output Models ---
+
+
+class PlanAndSchemaOutput(BaseModel):
+    plan: ResearchPlan
+    schema_def: DatasetSchema
+
+
+class SkippedLink(BaseModel):
+    url: str
+    reason: str
+
+
+class ListingPreview(BaseModel):
+    url: str
+    fields: dict[str, Any] = Field(default_factory=dict)
+
+
+class PageEvaluation(BaseModel):
+    page_kind: PageKind
+    is_relevant: bool
+    reason: str
+    relevant_urls: list[str] = Field(default_factory=list)
+    skipped_links: list[SkippedLink] = Field(default_factory=list)
+    listing_previews: list[ListingPreview] = Field(default_factory=list)
+    pagination_url: str | None = None
+    pagination_handle: str | None = None
+
+
+class ExtractionResult(BaseModel):
+    is_relevant: bool
+    reason: str
+    fields: dict[str, Any] = Field(default_factory=dict)
+
+
+class LLMClient(ABC):
+    """Provider-agnostic interface for Dataloom's AI reasoning stages."""
+
+    @property
+    @abstractmethod
+    def provider_name(self) -> Literal["mock", "gemini"]:
+        raise NotImplementedError
+
+    @property
+    def is_mock(self) -> bool:
+        return self.provider_name == "mock"
+
+    @abstractmethod
+    def plan_research(
+        self, objective: str, snapshot: PageSnapshot
+    ) -> PlanAndSchemaOutput:
+        raise NotImplementedError
+
+    @abstractmethod
+    def evaluate_page(
+        self, objective: str, plan: ResearchPlan, snapshot: PageSnapshot
+    ) -> PageEvaluation:
+        raise NotImplementedError
+
+    @abstractmethod
+    def extract_record(
+        self, objective: str, schema: DatasetSchema, snapshot: PageSnapshot
+    ) -> ExtractionResult:
+        raise NotImplementedError
+
+
+# =====================================================================
+# 1. GOOGLE GEMINI CLIENT (Free Tier Compatible, Strict Structured JSON)
+# =====================================================================
+
+
+class GeminiLLMClient(LLMClient):
+    """Live AI client powered by Google Gemini (`google-genai`) structured outputs."""
+
+    def __init__(self, *, api_key: str, model: str = "gemini-2.5-flash") -> None:
+        from google import genai  # lazy import so mock mode works with zero SDK overhead
+
+        self._client = genai.Client(api_key=api_key)
+        self._model = model
+
+    @property
+    def provider_name(self) -> Literal["mock", "gemini"]:
+        return "gemini"
+
+    def _generate_structured(
+        self,
+        *,
+        system_instruction: str,
+        user_payload: dict[str, Any],
+        response_model: type[BaseModel],
+    ) -> Any:
+        from google.genai import types
+
+        response = self._client.models.generate_content(
+            model=self._model,
+            contents=json.dumps(user_payload, ensure_ascii=False),
+            config=types.GenerateContentConfig(
+                system_instruction=system_instruction,
+                temperature=0.1,
+                response_mime_type="application/json",
+                response_schema=response_model,
+            ),
+        )
+        if getattr(response, "parsed", None) is not None:
+            return response.parsed
+        return response_model.model_validate_json(response.text or "{}")
+
+    def plan_research(
+        self, objective: str, snapshot: PageSnapshot
+    ) -> PlanAndSchemaOutput:
+        system_prompt = (
+            "You are Dataloom, a general-purpose autonomous website research planner. "
+            "Given a user's natural-language objective and a compact website snapshot, "
+            "create (1) a concise ResearchPlan explaining how to discover relevant records "
+            "on this site, and (2) a dynamic DatasetSchema with well-typed columns "
+            "matching what the user asked for. Always include a primary name/title column "
+            "and a 'source_url' column of type 'url'. Never invent domain assumptions not "
+            "grounded in the user's objective."
+        )
+        payload = {
+            "objective": objective,
+            "website": {
+                "domain": snapshot.domain,
+                "url": snapshot.url,
+                "title": snapshot.title,
+                "has_search_bar": bool(snapshot.search_inputs),
+                "search_inputs": [s.model_dump() for s in snapshot.search_inputs[:5]],
+                "navigation_links": [n.model_dump() for n in snapshot.navigation_links[:20]],
+                "candidate_links": [c.model_dump() for c in snapshot.candidate_links[:20]],
+            },
+        }
+        result: PlanAndSchemaOutput = self._generate_structured(
+            system_instruction=system_prompt,
+            user_payload=payload,
+            response_model=PlanAndSchemaOutput,
+        )
+        _ensure_source_url_column(result.schema_def)
+        return result
+
+    def evaluate_page(
+        self, objective: str, plan: ResearchPlan, snapshot: PageSnapshot
+    ) -> PageEvaluation:
+        system_prompt = (
+            "You are Dataloom's relevance filter and navigation analyzer. "
+            "Classify the current page (home, search, listing, detail, irrelevant). "
+            "Identify ONLY candidate links that directly match the user's objective — "
+            "explicitly skip unrelated items or sidebar recommendations. "
+            "If this is a listing page, extract any partial preview fields visible in the cards "
+            "into listing_previews so they can later be merged with detail pages."
+        )
+        payload = {
+            "objective": objective,
+            "plan": plan.model_dump(),
+            "page": {
+                "url": snapshot.url,
+                "title": snapshot.title,
+                "page_hint": snapshot.page_hint,
+                "candidate_links": [c.model_dump() for c in snapshot.candidate_links[:40]],
+                "pagination_controls": [p.model_dump() for p in snapshot.pagination_controls[:10]],
+                "main_text_preview": snapshot.main_text[:3500],
+            },
+        }
+        return self._generate_structured(
+            system_instruction=system_prompt,
+            user_payload=payload,
+            response_model=PageEvaluation,
+        )
+
+    def extract_record(
+        self, objective: str, schema: DatasetSchema, snapshot: PageSnapshot
+    ) -> ExtractionResult:
+        system_prompt = (
+            "You are Dataloom's strict structured data extractor. "
+            "First confirm whether this page genuinely matches the user's objective "
+            "(reject pages that only mention the topic in a sidebar/recommendation). "
+            "Extract ONLY fields explicitly present in the provided page content using "
+            "the exact column keys from schema.columns. NEVER invent, guess, or fabricate "
+            "missing information — return null for any unavailable field."
+        )
+        payload = {
+            "objective": objective,
+            "columns": [c.model_dump() for c in schema.columns],
+            "page": {
+                "url": snapshot.url,
+                "title": snapshot.title,
+                "structured_blocks": snapshot.structured_blocks[:60],
+                "main_text": snapshot.main_text[:8000],
+            },
+        }
+        return self._generate_structured(
+            system_instruction=system_prompt,
+            user_payload=payload,
+            response_model=ExtractionResult,
+        )
+
+
+# =====================================================================
+# 2. GENERIC, DOMAIN-AGNOSTIC MOCK CLIENT (Zero Industry Hardcoding)
+# =====================================================================
+
+_STOP_WORDS = {
+    "a", "an", "and", "all", "are", "available", "by", "collect", "containing",
+    "data", "details", "each", "every", "extract", "find", "for", "from", "get",
+    "in", "include", "including", "info", "information", "into", "is", "list",
+    "matching", "of", "on", "or", "page", "pages", "related", "search", "site",
+    "that", "the", "their", "this", "to", "website", "with", "within",
+}
+
+
+def _slugify(label: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")
+    return slug or "field"
+
+
+def _title_case(phrase: str) -> str:
+    acronyms = {"url", "sku", "id", "isbn", "doi", "psi", "bar", "api"}
+    words = phrase.strip().split()
+    out: list[str] = []
+    for word in words:
+        if word.lower() in acronyms:
+            out.append(word.upper())
+        else:
+            out.append(word.capitalize())
+    return " ".join(out)
+
+
+def _infer_column_type(label: str) -> ColumnType:
+    low = label.lower()
+    if any(k in low for k in ("url", "link", "website", "href")):
+        return "url"
+    if any(k in low for k in ("price", "cost", "fee", "salary", "budget", "rent")):
+        return "currency"
+    if any(k in low for k in ("date", "published", "deadline", "year")):
+        return "date"
+    if any(
+        k in low
+        for k in (
+            "ingredients",
+            "features",
+            "applications",
+            "tags",
+            "categories",
+            "authors",
+            "specifications",
+            "specs",
+        )
+    ):
+        return "list"
+    if any(k in low for k in ("servings", "rating", "count", "quantity", "score", "bedrooms")):
+        return "number"
+    if any(k in low for k in ("available", "in stock", "verified", "remote", "free")):
+        return "boolean"
+    return "text"
+
+
+def _extract_target_and_keywords(objective: str) -> tuple[str, list[str]]:
+    """Infer target subject & topic keywords purely from the user's natural language."""
+    # Capture the subject clause before "on this website" / "from this" / "and collect" / "."
+    subject_match = re.search(
+        r"(?:find|collect|get|search(?:\s+for)?|extract|list)\s+(?:all\s+)?(?:available\s+|upcoming\s+)?(.+?)(?:\s+(?:available\s+)?(?:on|from)\s+this\s+(?:web)?site|\s+and\s+(?:collect|extract|compare|get)|\.|$)",
+        objective,
+        flags=re.IGNORECASE,
+    )
+    target_phrase = subject_match.group(1).strip(" ,.;:") if subject_match else objective[:60].strip()
+    # Trim trailing "containing ..." helper words for cleaner search query
+    tokens = [
+        tok
+        for tok in re.findall(r"[a-zA-Z0-9]+", target_phrase.lower())
+        if tok not in _STOP_WORDS and len(tok) >= 3
+    ]
+    if not tokens:
+        tokens = [
+            tok
+            for tok in re.findall(r"[a-zA-Z0-9]+", objective.lower())
+            if tok not in _STOP_WORDS and len(tok) >= 3
+        ][:4]
+
+    deduped: list[str] = []
+    for tok in tokens:
+        if tok not in deduped:
+            deduped.append(tok)
+    return target_phrase or "Matching Records", deduped[:6]
+
+
+def _extract_requested_columns(objective: str, target_entity: str) -> list[ColumnSchema]:
+    """Parse requested fields from natural language without any hardcoded vertical schemas."""
+    # Look for "collect (their) X, Y, and Z" or "compare their X and Y"
+    attr_match = re.search(
+        r"(?:collect|extract|include|capture|gather|compare)\s+(?:their\s+|the\s+|all\s+)?(.+?)(?:\.|$)",
+        objective,
+        flags=re.IGNORECASE,
+    )
+
+    raw_items: list[str] = []
+    if attr_match:
+        attr_clause = attr_match.group(1)
+        # Split on commas and final "and"
+        parts = re.split(r",|\band\b", attr_clause, flags=re.IGNORECASE)
+        for part in parts:
+            cleaned = re.sub(
+                r"^(?:their|the|all|its|compatible)\s+", "", part.strip(" .;:"), flags=re.IGNORECASE
+            ).strip()
+            if cleaned and len(cleaned) <= 50:
+                raw_items.append(cleaned)
+
+    columns: list[ColumnSchema] = []
+    seen_keys: set[str] = set()
+
+    # Ensure there's always a primary title/name column first if the user didn't name one
+    has_name_col = any(
+        any(w in item.lower() for w in ("name", "title")) for item in raw_items
+    )
+    if not has_name_col:
+        base_label = f"{_title_case(target_entity.split()[0])} Name" if target_entity else "Name"
+        key = _slugify(base_label)
+        seen_keys.add(key)
+        columns.append(
+            ColumnSchema(
+                key=key,
+                label=base_label,
+                type="text",
+                description="Primary title or name of the matching record.",
+                required=True,
+            )
+        )
+
+    for item in raw_items:
+        # Normalize plural "names" / "prices" / "diameters" on singular-row headers cleanly
+        label = _title_case(item)
+        singular_map = {
+            "Names": "Name",
+            "Titles": "Title",
+            "Prices": "Price",
+            "Codes": "Code",
+            "Diameters": "Diameter",
+            "Materials": "Material",
+            "Ratings": "Rating",
+            "Lengths": "Length",
+            "Dates": "Date",
+            "Venues": "Venue",
+            "Links": "Link",
+            "Descriptions": "Description",
+        }
+        words = label.split()
+        if words and words[-1] in singular_map:
+            words[-1] = singular_map[words[-1]]
+            label = " ".join(words)
+
+        key = _slugify(label)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        columns.append(
+            ColumnSchema(
+                key=key,
+                label=label,
+                type=_infer_column_type(label),
+                description=f"Extracted {label.lower()} from the page.",
+                required=(len(columns) == 0),
+            )
+        )
+
+    if len(columns) == 1:
+        # If user didn't list explicit attributes, add a generic Summary column
+        columns.append(
+            ColumnSchema(
+                key="summary",
+                label="Summary",
+                type="text",
+                description="Key details matching the research objective.",
+            )
+        )
+
+    return columns
+
+
+def _ensure_source_url_column(schema: DatasetSchema) -> None:
+    if not any(c.key == "source_url" or c.type == "url" for c in schema.columns):
+        schema.columns.append(
+            ColumnSchema(
+                key="source_url",
+                label="Source URL",
+                type="url",
+                description="Original webpage URL where this record was collected.",
+                required=True,
+                sheet_name=schema.primary_sheet,
+            )
+        )
+
+
+def _token_variants(word: str) -> set[str]:
+    """Basic morphological variants (singular/plural) for generic keyword matching."""
+    w = word.lower().strip()
+    variants = {w}
+    if w.endswith("ies") and len(w) > 4:
+        variants.add(w[:-3] + "y")
+    elif w.endswith("es") and len(w) > 4:
+        variants.add(w[:-2])
+        variants.add(w[:-1])
+    elif w.endswith("s") and len(w) > 3:
+        variants.add(w[:-1])
+    else:
+        variants.add(w + "s")
+    return variants
+
+
+def _keyword_match_score(text: str, keywords: list[str]) -> tuple[int, list[str]]:
+    low_words = set(re.findall(r"[a-z0-9]+", text.lower()))
+    matched: list[str] = []
+    for kw in keywords:
+        if _token_variants(kw) & low_words:
+            matched.append(kw)
+    return len(matched), matched
+
+
+def _strip_sidebar_recommendations(text: str) -> str:
+    """Drop trailing 'Related / Recommended / You may also like' boilerplate before relevance checks."""
+    cutoff = re.search(
+        r"(?:^|\n)\s*(?:you may also like|recommended(?: for you)?|related (?:items|posts|recipes|products)|customers also viewed)\b",
+        text,
+        flags=re.IGNORECASE,
+    )
+    return text[: cutoff.start()].strip() if cutoff else text
+
+
+class MockLLMClient(LLMClient):
+    """Deterministic, domain-agnostic mock AI client for free offline dev & testing."""
+
+    @property
+    def provider_name(self) -> Literal["mock", "gemini"]:
+        return "mock"
+
+    def plan_research(
+        self, objective: str, snapshot: PageSnapshot
+    ) -> PlanAndSchemaOutput:
+        target_entity, keywords = _extract_target_and_keywords(objective)
+        columns = _extract_requested_columns(objective, target_entity)
+        dataset_name = _title_case(f"{target_entity} Research")[:80]
+        primary_sheet = _title_case(target_entity)[:31] or "Results"
+
+        schema = DatasetSchema(
+            dataset_name=dataset_name,
+            primary_sheet=primary_sheet,
+            columns=[c.model_copy(update={"sheet_name": primary_sheet}) for c in columns],
+        )
+        _ensure_source_url_column(schema)
+
+        search_query = " ".join(keywords[:3]) if keywords else target_entity
+        has_search = bool(snapshot.search_inputs)
+        strategy: Literal["site_search", "category_navigation", "direct_listing", "single_page"]
+        if has_search:
+            strategy = "site_search"
+            discovery_step = ResearchStepPlan(
+                step_number=1,
+                action="search",
+                description=f"Use the website search bar to search for '{search_query}'.",
+            )
+        elif snapshot.candidate_links:
+            strategy = "direct_listing"
+            discovery_step = ResearchStepPlan(
+                step_number=1,
+                action="inspect_listing",
+                description="Inspect matching items listed on the current page.",
+            )
+        else:
+            strategy = "category_navigation"
+            discovery_step = ResearchStepPlan(
+                step_number=1,
+                action="navigate_categories",
+                description="Follow relevant navigation categories to locate matching listings.",
+            )
+
+        steps = [
+            discovery_step,
+            ResearchStepPlan(
+                step_number=2,
+                action="filter_results",
+                description=f"Filter links and listings to keep only pages matching '{target_entity}'.",
+            ),
+            ResearchStepPlan(
+                step_number=3,
+                action="paginate_and_visit_details",
+                description="Follow pagination and open individual detail pages for complete attributes.",
+            ),
+            ResearchStepPlan(
+                step_number=4,
+                action="extract_merge_dedupe",
+                description=(
+                    f"Extract {', '.join(c.label for c in schema.columns[:6])}, "
+                    "merge listing and detail data, remove duplicates, and prepare Excel export."
+                ),
+            ),
+        ]
+
+        plan = ResearchPlan(
+            objective_summary=objective.strip(),
+            target_entity=target_entity,
+            topic_keywords=keywords,
+            inclusion_criteria=[f"Directly matches '{target_entity}' in title or main content."],
+            exclusion_criteria=[
+                "Unrelated catalog items.",
+                "Pages mentioning the topic only in sidebars or related recommendations.",
+            ],
+            suggested_search_queries=[search_query] if search_query else [],
+            strategy=strategy,
+            steps=steps,
+        )
+        return PlanAndSchemaOutput(plan=plan, schema_def=schema)
+
+    def evaluate_page(
+        self, objective: str, plan: ResearchPlan, snapshot: PageSnapshot
+    ) -> PageEvaluation:
+        keywords = plan.topic_keywords or _extract_target_and_keywords(objective)[1]
+        min_matches = max(1, min(len(keywords), 2 if len(keywords) >= 2 else 1))
+
+        # Check candidate links (ignoring sidebar/footer recommendations)
+        relevant_urls: list[str] = []
+        skipped_links: list[SkippedLink] = []
+        previews: list[ListingPreview] = []
+
+        for link in snapshot.candidate_links:
+            if not link.href:
+                continue
+            if link.section in ("sidebar", "footer"):
+                skipped_links.append(
+                    SkippedLink(
+                        url=link.href,
+                        reason=f"Skipped {link.section} recommendation link '{link.text}'.",
+                    )
+                )
+                continue
+
+            combined_text = f"{link.text} {link.snippet}"
+            score, matched = _keyword_match_score(combined_text, keywords)
+            # Require at least one strong topic match; if multi-word topic (e.g. agricultural hoses),
+            # require full match OR primary noun match without contradicting domain
+            if score >= min_matches or (len(keywords) == 1 and score == 1):
+                relevant_urls.append(link.href)
+                preview_fields: dict[str, Any] = {}
+                if link.text.strip():
+                    preview_fields["__title__"] = link.text.strip()
+                price_match = re.search(r"(?:₹|\$|€|£)\s?\d[\d,]*(?:\.\d{1,2})?", link.snippet)
+                if price_match:
+                    preview_fields["__price__"] = price_match.group(0)
+                if preview_fields:
+                    previews.append(ListingPreview(url=link.href, fields=preview_fields))
+            else:
+                skipped_links.append(
+                    SkippedLink(
+                        url=link.href,
+                        reason=(
+                            f"Low relevance for '{plan.target_entity}' "
+                            f"(matched {matched or ['none']} in '{link.text}')."
+                        ),
+                    )
+                )
+
+        # Pagination detection
+        pagination_url = None
+        pagination_handle = None
+        for ctrl in snapshot.pagination_controls:
+            label = f"{ctrl.text} {ctrl.aria_label or ''}".lower()
+            if any(tok in label for tok in ("next", "more", "page 2", "page 3", "›", "»")):
+                pagination_url = ctrl.href
+                pagination_handle = ctrl.handle
+                break
+
+        # Classify page kind
+        page_kind = snapshot.page_hint
+        if page_kind == "unknown":
+            if snapshot.candidate_links and (relevant_urls or skipped_links):
+                page_kind = "listing"
+            elif snapshot.main_text.strip() or snapshot.structured_blocks:
+                page_kind = "detail"
+            else:
+                page_kind = "home"
+
+        if page_kind in ("listing", "search", "home"):
+            return PageEvaluation(
+                page_kind=page_kind,
+                is_relevant=True,
+                reason=(
+                    f"Found {len(relevant_urls)} relevant link(s) and "
+                    f"skipped {len(skipped_links)} unrelated link(s)."
+                ),
+                relevant_urls=relevant_urls,
+                skipped_links=skipped_links,
+                listing_previews=previews,
+                pagination_url=pagination_url,
+                pagination_handle=pagination_handle,
+            )
+
+        # For detail pages, verify the PRIMARY content (excluding sidebars) matches the topic
+        primary_body = _strip_sidebar_recommendations(snapshot.main_text)
+        primary_text = f"{snapshot.title}\n{primary_body}"
+        score, matched = _keyword_match_score(primary_text, keywords)
+        if score >= min_matches:
+            return PageEvaluation(
+                page_kind="detail",
+                is_relevant=True,
+                reason=f"Detail page matches topic keywords: {', '.join(matched)}.",
+            )
+
+        return PageEvaluation(
+            page_kind="irrelevant",
+            is_relevant=False,
+            reason=(
+                f"Page '{snapshot.title}' does not primarily match '{plan.target_entity}' "
+                f"(matched {matched or ['none']})."
+            ),
+        )
+
+    def extract_record(
+        self, objective: str, schema: DatasetSchema, snapshot: PageSnapshot
+    ) -> ExtractionResult:
+        target_entity, keywords = _extract_target_and_keywords(objective)
+        primary_body = _strip_sidebar_recommendations(snapshot.main_text)
+        primary_text = f"{snapshot.title}\n{primary_body}"
+
+        min_matches = max(1, min(len(keywords), 2 if len(keywords) >= 2 else 1))
+        score, matched = _keyword_match_score(primary_text, keywords)
+        if score < min_matches:
+            return ExtractionResult(
+                is_relevant=False,
+                reason=(
+                    f"Rejected page '{snapshot.title}': insufficient topic match for "
+                    f"'{target_entity}'."
+                ),
+                fields={},
+            )
+
+        # Parse generic Label: Value pairs and section blocks from visible content
+        kv_pairs: dict[str, str] = {}
+        for block in snapshot.structured_blocks:
+            for k, v in block.items():
+                if k and v:
+                    kv_pairs[k.strip().lower()] = v.strip()
+
+        lines = primary_body.splitlines()
+        current_section: str | None = None
+        section_lines: dict[str, list[str]] = {}
+
+        for raw_line in lines:
+            line = raw_line.strip()
+            if not line:
+                continue
+            kv_match = re.match(r"^([A-Za-z][A-Za-z0-9 /\-()]{1,40})\s*:\s*(.+)$", line)
+            if kv_match:
+                label_key = kv_match.group(1).strip().lower()
+                val = kv_match.group(2).strip()
+                kv_pairs[label_key] = val
+                current_section = None
+                continue
+
+            heading_match = re.match(r"^#{1,4}\s*(.+?)\s*$", line) or re.match(
+                r"^([A-Za-z][A-Za-z0-9 /\-]{1,35})\s*:\s*$", line
+            )
+            if heading_match:
+                current_section = heading_match.group(1).strip().lower()
+                section_lines.setdefault(current_section, [])
+                continue
+
+            if current_section is not None:
+                section_lines[current_section].append(line)
+
+        for sec, sec_vals in section_lines.items():
+            if sec_vals and sec not in kv_pairs:
+                kv_pairs[sec] = "\n".join(sec_vals)
+
+        extracted: dict[str, Any] = {}
+        for idx, col in enumerate(schema.columns):
+            if col.key == "source_url" or col.type == "url":
+                extracted[col.key] = snapshot.url
+                continue
+
+            # Primary name/title column defaults to cleaned page title if not explicitly keyed
+            col_tokens = _column_match_tokens(col)
+            matched_val = _find_matching_kv(col_tokens, kv_pairs)
+
+            if matched_val is None and idx == 0 and any(
+                tok in col.key.lower() for tok in ("name", "title")
+            ):
+                # Strip site suffix like " - SupplierSite" or " | RecipeHub"
+                clean_title = re.split(r"\s+[\-|–|]\s+", snapshot.title.strip())[0].strip()
+                matched_val = clean_title or None
+
+            if matched_val is None and col.type == "currency":
+                price_match = re.search(
+                    r"(?:₹|\$|€|£)\s?\d[\d,]*(?:\.\d{1,2})?", primary_body
+                )
+                if price_match:
+                    matched_val = price_match.group(0)
+
+            extracted[col.key] = matched_val  # Stays None if unavailable — never fabricated!
+
+        return ExtractionResult(
+            is_relevant=True,
+            reason=f"Extracted grounded fields (matched keywords: {', '.join(matched)}).",
+            fields=extracted,
+        )
+
+
+def _column_match_tokens(col: ColumnSchema) -> set[str]:
+    words = re.findall(r"[a-z0-9]+", f"{col.key} {col.label}".lower())
+    tokens: set[str] = set()
+    for w in words:
+        if w not in {"product", "item", "recipe", "compatible"} or len(words) == 1:
+            tokens |= _token_variants(w)
+    return tokens or {col.key.lower()}
+
+
+def _find_matching_kv(col_tokens: set[str], kv_pairs: dict[str, str]) -> str | None:
+    best_score = 0
+    best_val: str | None = None
+    for raw_key, val in kv_pairs.items():
+        key_words = set(re.findall(r"[a-z0-9]+", raw_key.lower()))
+        expanded_key: set[str] = set()
+        for kw in key_words:
+            expanded_key |= _token_variants(kw)
+        overlap = len(col_tokens & expanded_key)
+        if overlap > best_score:
+            best_score = overlap
+            best_val = val
+    return best_val if best_score > 0 else None
+
+
+def build_llm_client(settings: Settings) -> LLMClient:
+    """Factory selecting live Gemini or clearly labeled Mock Mode."""
+    if settings.effective_llm_provider == "gemini":
+        return GeminiLLMClient(
+            api_key=settings.gemini_api_key.strip(),
+            model=settings.gemini_model,
+        )
+    return MockLLMClient()
