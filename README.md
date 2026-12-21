@@ -9,19 +9,18 @@ Dataloom is a general-purpose AI research agent that accepts a natural-language 
 ## Core Components
 
 - **Chrome Extension (Side Panel, Manifest V3):** Natural-language task input, live research plan & editable column schema preview, active-tab autonomous browsing with pause/resume/stop controls, and direct local `.xlsx` / `.csv` / `.json` downloads.
-- **Backend Research Engine (Python + FastAPI):** Modular, domain-agnostic AI pipeline (task interpretation, dynamic schema generation, planning, relevance filtering, structured extraction, deduplication, validation, and styled Excel workbook generation) powered by the Gemini API (with an explicit offline Mock Mode for development).
-- **Companion Website (React + TypeScript + Tailwind CSS):** Manage saved datasets in a spreadsheet-like editor, browse research history, reuse optional templates, and manage privacy/account settings.
-- **Database & Auth (Supabase / PostgreSQL):** Private per-user datasets with JSONB flexibility and Row Level Security (RLS).
+- **Backend Research Engine (Python + FastAPI):** Modular, domain-agnostic AI pipeline (task interpretation, dynamic schema generation, planning, relevance filtering, structured extraction, deduplication, validation, and styled Excel workbook generation) powered by the **Google Gemini API Free Tier** (with an explicit offline **Mock Mode** for development).
+- **Companion Website (React + TypeScript + Tailwind CSS):** Manage saved templates, view lightweight research history, inspect/edit active datasets, and manage account & privacy settings.
+- **Database & Auth (Built-in JWT + SQLAlchemy):** Runs on local **SQLite** with zero setup while developing, and switches to **Neon Postgres Free Tier** (auto-wakes, no 7-day manual unpausing) via `DATABASE_URL` when deployed. Stores only accounts, templates, and lightweight history summaries — extracted rows stay ephemeral and download locally.
 
 ## Repository Structure
 
 ```text
 Dataloom/
-├── backend/     # Python FastAPI research engine & Excel export service
+├── backend/     # Python FastAPI research engine, built-in auth, & Excel export service
 ├── extension/   # Chrome Manifest V3 Side Panel extension (React + TypeScript)
 ├── website/     # Companion web dashboard (React + TypeScript + Tailwind CSS)
-├── supabase/    # PostgreSQL migrations and Row Level Security policies
-└── docs/        # Architecture notes and testing guides
+└── docs/        # Database, deployment, and architecture guides
 ```
 
 ## Status
@@ -29,8 +28,8 @@ Dataloom/
 Currently in active step-by-step development:
 - [x] Step 1: Repository initialization, safety files, and monorepo layout
 - [x] Step 2: Backend foundation & health check
-- [x] Step 3: Supabase auth & database schema (see [docs/supabase-setup.md](docs/supabase-setup.md))
-- [ ] Step 4: Autonomous research agent engine
+- [x] Step 3: Built-in JWT auth & SQLAlchemy database (SQLite locally → Neon Postgres on deploy — see [docs/database-and-deploy.md](docs/database-and-deploy.md))
+- [x] Step 4: Autonomous research agent engine (Gemini structured outputs + domain-agnostic Mock Mode, planning, multi-page navigation, relevance filtering, merging, deduplication, & guardrails)
 - [ ] Step 5: Excel (`.xlsx`), CSV, and JSON export engine
 - [ ] Step 6: Chrome Side Panel extension & active-tab automation
 - [ ] Step 7: Companion website dashboard
@@ -50,4 +49,3 @@ pytest
 # Start the API server (http://127.0.0.1:8000/health and /docs)
 uvicorn app.main:app --reload
 ```
-
