@@ -28,7 +28,7 @@ Dataloom/
 
 Currently in active step-by-step development:
 - [x] Step 1: Repository initialization, safety files, and monorepo layout
-- [ ] Step 2: Backend foundation & health check
+- [x] Step 2: Backend foundation & health check
 - [ ] Step 3: Supabase auth & database schema
 - [ ] Step 4: Autonomous research agent engine
 - [ ] Step 5: Excel (`.xlsx`), CSV, and JSON export engine
@@ -36,4 +36,18 @@ Currently in active step-by-step development:
 - [ ] Step 7: Companion website dashboard
 - [ ] Step 8: End-to-end MVP testing (product research & recipe research)
 
-*(Setup and run instructions will be documented here as each module is built.)*
+## Running the Backend Locally
+
+```powershell
+cd backend
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+
+# Run automated tests
+pytest
+
+# Start the API server (http://127.0.0.1:8000/health and /docs)
+uvicorn app.main:app --reload
+```
+
