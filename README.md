@@ -31,7 +31,7 @@ Currently in active step-by-step development:
 - [x] Step 3: Built-in JWT auth & SQLAlchemy database (SQLite locally → Neon Postgres on deploy — see [docs/database-and-deploy.md](docs/database-and-deploy.md))
 - [x] Step 4: Autonomous research agent engine (Gemini structured outputs + domain-agnostic Mock Mode, planning, multi-page navigation, relevance filtering, merging, deduplication, & guardrails)
 - [x] Step 5: Excel (`.xlsx`), CSV, and JSON export engine + user-saved Excel workbooks ("Continue Later" across sessions & websites)
-- [ ] Step 6: Chrome Side Panel extension & active-tab automation
+- [x] Step 6: Chrome Side Panel extension & active-tab automation (`extension/`)
 - [ ] Step 7: Companion website dashboard
 - [ ] Step 8: End-to-end MVP testing (product research & recipe research)
 
@@ -49,3 +49,16 @@ pytest
 # Start the API server (http://127.0.0.1:8000/health and /docs)
 uvicorn app.main:app --reload
 ```
+
+## Loading the Chrome Extension Locally
+
+```powershell
+cd extension
+npm install
+npm run build
+```
+
+1. Open Chrome and navigate to `chrome://extensions`.
+2. Turn on **Developer mode** (top right).
+3. Click **Load unpacked** and select `Dataloom/extension/dist`.
+4. Pin **Dataloom** and click its toolbar icon on any website to open the Side Panel.
