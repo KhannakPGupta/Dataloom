@@ -1,12 +1,21 @@
 """FastAPI entry point for the Dataloom backend service."""
 
+from typing import Callable
+
+import httpx
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import Settings, get_settings
+from app.db.repository import DataRepository, InMemoryRepository, SupabaseRepository
+from app.routers import auth_router, templates_router
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    repository: DataRepository | None = None,
+    http_client_factory: Callable[[], httpx.Client] | None = None,
+) -> FastAPI:
     """Build and configure the FastAPI application instance."""
     cfg = settings or get_settings()
 
@@ -15,6 +24,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         version=cfg.app_version,
         description="AI-powered autonomous website research and data collection backend.",
     )
+
+    application.state.settings = cfg
+    application.state.http_client_factory = http_client_factory
+    if repository is not None:
+        application.state.repository = repository
+    elif cfg.is_supabase_configured:
+        application.state.repository = SupabaseRepository(
+            cfg, http_client_factory=http_client_factory
+        )
+    else:
+        application.state.repository = InMemoryRepository()
 
     # Allow the companion website (localhost:5173) and Chrome extension pages to call the API.
     application.add_middleware(
@@ -25,6 +45,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    application.include_router(auth_router.router)
+    application.include_router(templates_router.router)
 
     @application.get("/", tags=["system"])
     def root() -> dict[str, str]:
@@ -37,7 +60,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @application.get("/health", tags=["system"])
     def health_check() -> dict[str, str | bool]:
-        """Report service readiness and whether AI is running in mock or live mode."""
+        """Report service readiness, AI mode, auth mode, and storage backend."""
         return {
             "status": "ok",
             "service": "dataloom-backend",
@@ -45,6 +68,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "environment": cfg.app_env,
             "ai_provider": cfg.effective_llm_provider,
             "mock_mode": cfg.is_mock_mode,
+            "auth_mode": cfg.auth_mode,
+            "storage_mode": cfg.storage_mode,
         }
 
     return application
