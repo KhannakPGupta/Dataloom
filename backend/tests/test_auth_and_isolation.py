@@ -1,81 +1,71 @@
-"""Automated tests for JWT auth, Supabase verification, dev bypass safety, and user isolation."""
+"""Tests for built-in signup/login, bcrypt hashing, JWT expiry, dev bypass, and user isolation."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
-import httpx
-import jwt
 from fastapi.testclient import TestClient
 
+from app.auth import create_access_token
 from app.config import Settings
 from app.main import create_app
 
-TEST_JWT_SECRET = "dataloom-unit-test-secret-key-at-least-32-bytes"
 
-
-def _make_jwt(
-    user_id: str,
-    email: str,
-    *,
-    secret: str = TEST_JWT_SECRET,
-    expired: bool = False,
-) -> str:
-    now = datetime.now(timezone.utc)
-    exp = now - timedelta(minutes=5) if expired else now + timedelta(hours=1)
-    return jwt.encode(
-        {
-            "sub": user_id,
-            "email": email,
-            "role": "authenticated",
-            "aud": "authenticated",
-            "exp": exp,
-        },
-        secret,
-        algorithm="HS256",
+def _make_client(**overrides) -> tuple[TestClient, Settings]:
+    settings = Settings(
+        _env_file=None,
+        database_url="sqlite:///:memory:",
+        jwt_secret_key="unit-test-jwt-secret-key-with-at-least-32-bytes",
+        **overrides,
     )
+    return TestClient(create_app(settings)), settings
 
 
-def test_unauthenticated_request_is_rejected_with_401() -> None:
-    settings = Settings(_env_file=None, supabase_jwt_secret=TEST_JWT_SECRET)
-    client = TestClient(create_app(settings))
+def _signup(client: TestClient, email: str, password: str = "StrongPass123!", name: str | None = None) -> dict:
+    payload = {"email": email, "password": password}
+    if name:
+        payload["display_name"] = name
+    resp = client.post("/api/v1/auth/signup", json=payload)
+    assert resp.status_code == 201
+    return resp.json()
 
-    resp = client.get("/api/v1/me")
-    assert resp.status_code == 401
 
+def test_signup_login_and_profile_flow() -> None:
+    client, _ = _make_client()
 
-def test_expired_and_tampered_tokens_are_rejected() -> None:
-    settings = Settings(_env_file=None, supabase_jwt_secret=TEST_JWT_SECRET)
-    client = TestClient(create_app(settings))
+    # Sign up Alice
+    signup_data = _signup(client, "alice@example.com", "MySecretPass1!", "Alice")
+    assert signup_data["token_type"] == "bearer"
+    assert signup_data["user"]["email"] == "alice@example.com"
+    assert "password_hash" not in signup_data["user"]
 
-    expired_token = _make_jwt("user-a", "a@example.com", expired=True)
-    resp_expired = client.get(
-        "/api/v1/me", headers={"Authorization": f"Bearer {expired_token}"}
+    # Duplicate email returns 409
+    dup = client.post(
+        "/api/v1/auth/signup",
+        json={"email": "ALICE@example.com", "password": "AnotherPassword1!"},
     )
-    assert resp_expired.status_code == 401
+    assert dup.status_code == 409
 
-    wrong_secret_token = _make_jwt(
-        "user-a", "a@example.com", secret="completely-wrong-secret-key-32-bytes"
+    # Wrong password rejected with 401
+    bad_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "alice@example.com", "password": "WrongPassword!"},
     )
-    resp_wrong = client.get(
-        "/api/v1/me", headers={"Authorization": f"Bearer {wrong_secret_token}"}
+    assert bad_login.status_code == 401
+
+    # Valid login returns JWT that accesses /api/v1/me
+    login_resp = client.post(
+        "/api/v1/auth/login",
+        json={"email": "alice@example.com", "password": "MySecretPass1!"},
     )
-    assert resp_wrong.status_code == 401
-
-
-def test_valid_jwt_authenticates_and_persists_profile_updates() -> None:
-    settings = Settings(_env_file=None, supabase_jwt_secret=TEST_JWT_SECRET)
-    client = TestClient(create_app(settings))
-
-    token = _make_jwt("user-a", "alice@example.com")
+    assert login_resp.status_code == 200
+    token = login_resp.json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
 
     me_resp = client.get("/api/v1/me", headers=headers)
     assert me_resp.status_code == 200
-    body = me_resp.json()
-    assert body["user_id"] == "user-a"
-    assert body["email"] == "alice@example.com"
-    assert body["is_dev_user"] is False
-    assert body["profile"]["retention_days"] == 90
+    assert me_resp.json()["email"] == "alice@example.com"
+    assert me_resp.json()["profile"]["retention_days"] == 90
 
+    # Update profile
     patch_resp = client.patch(
         "/api/v1/me",
         headers=headers,
@@ -86,82 +76,44 @@ def test_valid_jwt_authenticates_and_persists_profile_updates() -> None:
     assert patch_resp.json()["retention_days"] == 30
 
 
-def test_dev_auth_bypass_works_only_in_development() -> None:
-    dev_settings = Settings(_env_file=None, app_env="development", dev_auth_bypass=True)
-    dev_client = TestClient(create_app(dev_settings))
+def test_unauthenticated_and_expired_tokens_are_rejected() -> None:
+    client, settings = _make_client()
+    signup_data = _signup(client, "bob@example.com")
 
+    assert client.get("/api/v1/me").status_code == 401
+
+    expired = create_access_token(
+        user_id=signup_data["user"]["id"],
+        email="bob@example.com",
+        display_name="bob",
+        settings=settings,
+        expires_delta=timedelta(minutes=-5),
+    )
+    resp = client.get("/api/v1/me", headers={"Authorization": f"Bearer {expired}"})
+    assert resp.status_code == 401
+
+
+def test_dev_auth_bypass_works_only_in_development() -> None:
+    dev_client, _ = _make_client(app_env="development", dev_auth_bypass=True)
     resp_dev = dev_client.get("/api/v1/me")
     assert resp_dev.status_code == 200
     assert resp_dev.json()["is_dev_user"] is True
 
-    prod_settings = Settings(_env_file=None, app_env="production", dev_auth_bypass=True)
-    prod_client = TestClient(create_app(prod_settings))
-
+    prod_client, _ = _make_client(app_env="production", dev_auth_bypass=True)
     resp_prod = prod_client.get("/api/v1/me")
     assert resp_prod.status_code == 401
 
 
-def test_supabase_auth_api_verification_path() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/auth/v1/user":
-            if request.headers.get("authorization") == "Bearer valid-supabase-token":
-                return httpx.Response(
-                    200,
-                    json={
-                        "id": "sb-user-123",
-                        "email": "sb@example.com",
-                        "role": "authenticated",
-                    },
-                )
-            return httpx.Response(401, json={"message": "Invalid JWT"})
-        if request.url.path == "/rest/v1/profiles":
-            return httpx.Response(
-                200,
-                json=[
-                    {
-                        "id": "sb-user-123",
-                        "email": "sb@example.com",
-                        "display_name": "SB User",
-                        "retention_days": 90,
-                        "created_at": "2026-01-01T00:00:00Z",
-                        "updated_at": "2026-01-01T00:00:00Z",
-                    }
-                ],
-            )
-        return httpx.Response(404)
+def test_user_ownership_isolation_and_account_deletion() -> None:
+    client, _ = _make_client()
 
-    settings = Settings(
-        _env_file=None,
-        supabase_url="https://demo.supabase.co",
-        supabase_anon_key="demo-anon-key",
-    )
-    transport = httpx.MockTransport(handler)
-    client = TestClient(
-        create_app(settings, http_client_factory=lambda: httpx.Client(transport=transport))
-    )
+    alice = _signup(client, "alice@example.com", name="Alice")
+    bob = _signup(client, "bob@example.com", name="Bob")
+    alice_headers = {"Authorization": f"Bearer {alice['access_token']}"}
+    bob_headers = {"Authorization": f"Bearer {bob['access_token']}"}
 
-    ok_resp = client.get(
-        "/api/v1/me", headers={"Authorization": "Bearer valid-supabase-token"}
-    )
-    assert ok_resp.status_code == 200
-    assert ok_resp.json()["user_id"] == "sb-user-123"
-    assert ok_resp.json()["profile"]["display_name"] == "SB User"
-
-    bad_resp = client.get(
-        "/api/v1/me", headers={"Authorization": "Bearer bad-token"}
-    )
-    assert bad_resp.status_code == 401
-
-
-def test_user_ownership_isolation_and_data_deletion() -> None:
-    settings = Settings(_env_file=None, supabase_jwt_secret=TEST_JWT_SECRET)
-    client = TestClient(create_app(settings))
-
-    alice_headers = {"Authorization": f"Bearer {_make_jwt('user-alice', 'alice@example.com')}"}
-    bob_headers = {"Authorization": f"Bearer {_make_jwt('user-bob', 'bob@example.com')}"}
-
-    # Alice creates a template
-    create_resp = client.post(
+    # Alice saves a template
+    created = client.post(
         "/api/v1/templates",
         headers=alice_headers,
         json={
@@ -170,40 +122,41 @@ def test_user_ownership_isolation_and_data_deletion() -> None:
             "schema_def": {"columns": ["Name", "Price", "URL"]},
         },
     )
-    assert create_resp.status_code == 201
-    template_id = create_resp.json()["id"]
+    assert created.status_code == 201
+    template_id = created.json()["id"]
 
-    # Bob creates his own template
-    bob_create = client.post(
-        "/api/v1/templates",
-        headers=bob_headers,
-        json={
-            "name": "Recipe Hunt",
-            "objective_template": "Find all vegetarian recipes on this site.",
-        },
+    # Bob saves his own template
+    assert (
+        client.post(
+            "/api/v1/templates",
+            headers=bob_headers,
+            json={
+                "name": "Recipe Hunt",
+                "objective_template": "Find all vegetarian recipes on this site.",
+            },
+        ).status_code
+        == 201
     )
-    assert bob_create.status_code == 201
 
-    # Bob cannot list, read, edit, or delete Alice's template
+    # Bob cannot read, edit, or delete Alice's template
     bob_list = client.get("/api/v1/templates", headers=bob_headers)
-    assert bob_list.status_code == 200
     assert [item["name"] for item in bob_list.json()] == ["Recipe Hunt"]
-
     assert client.get(f"/api/v1/templates/{template_id}", headers=bob_headers).status_code == 404
     assert (
         client.patch(
             f"/api/v1/templates/{template_id}",
             headers=bob_headers,
-            json={"name": "Hacked"},
+            json={"name": "Hijacked"},
         ).status_code
         == 404
     )
     assert client.delete(f"/api/v1/templates/{template_id}", headers=bob_headers).status_code == 404
 
-    # Alice deletes all her own data; Bob's data remains untouched
-    del_resp = client.delete("/api/v1/me/data", headers=alice_headers)
+    # Alice deletes her account -> her token immediately becomes invalid, Bob stays untouched
+    del_resp = client.delete("/api/v1/me", headers=alice_headers)
     assert del_resp.status_code == 200
+    assert del_resp.json()["summary"]["users_deleted"] == 1
     assert del_resp.json()["summary"]["templates_deleted"] == 1
 
-    assert client.get("/api/v1/templates", headers=alice_headers).json() == []
+    assert client.get("/api/v1/me", headers=alice_headers).status_code == 401
     assert len(client.get("/api/v1/templates", headers=bob_headers).json()) == 1

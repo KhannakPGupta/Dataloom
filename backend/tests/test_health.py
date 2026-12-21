@@ -6,8 +6,12 @@ from app.config import Settings
 from app.main import create_app
 
 
+def _test_settings(**overrides) -> Settings:
+    return Settings(_env_file=None, database_url="sqlite:///:memory:", **overrides)
+
+
 def test_root_endpoint_returns_service_info() -> None:
-    client = TestClient(create_app(Settings(_env_file=None)))
+    client = TestClient(create_app(_test_settings()))
 
     response = client.get("/")
 
@@ -18,8 +22,8 @@ def test_root_endpoint_returns_service_info() -> None:
     assert body["docs"] == "/docs"
 
 
-def test_health_endpoint_defaults_to_mock_mode() -> None:
-    client = TestClient(create_app(Settings(_env_file=None)))
+def test_health_endpoint_defaults_to_mock_mode_and_sqlite() -> None:
+    client = TestClient(create_app(_test_settings()))
 
     response = client.get("/health")
 
@@ -29,10 +33,11 @@ def test_health_endpoint_defaults_to_mock_mode() -> None:
     assert body["service"] == "dataloom-backend"
     assert body["ai_provider"] == "mock"
     assert body["mock_mode"] is True
+    assert body["storage_mode"] == "sqlite"
 
 
 def test_gemini_without_api_key_falls_back_to_mock_mode() -> None:
-    settings = Settings(_env_file=None, llm_provider="gemini", gemini_api_key="")
+    settings = _test_settings(llm_provider="gemini", gemini_api_key="")
     client = TestClient(create_app(settings))
 
     response = client.get("/health")
@@ -45,8 +50,7 @@ def test_gemini_without_api_key_falls_back_to_mock_mode() -> None:
 
 def test_gemini_with_api_key_reports_live_mode_without_leaking_key() -> None:
     secret_key = "test-secret-gemini-key-do-not-leak"
-    settings = Settings(
-        _env_file=None,
+    settings = _test_settings(
         llm_provider="gemini",
         gemini_api_key=secret_key,
     )
@@ -62,7 +66,7 @@ def test_gemini_with_api_key_reports_live_mode_without_leaking_key() -> None:
 
 
 def test_cors_allows_dashboard_and_chrome_extension() -> None:
-    client = TestClient(create_app(Settings(_env_file=None)))
+    client = TestClient(create_app(_test_settings()))
 
     dashboard_resp = client.options(
         "/health",
