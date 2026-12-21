@@ -42,12 +42,15 @@ pnpm-debug.log*
 *.zip
 
 # ============================================================
-# Generated Exports & Temporary Data
+# Generated Exports, Local Databases & Temporary Data
 # ============================================================
 exports/
 *.xlsx
 *.xls
 *.csv
+*.db
+*.sqlite
+*.sqlite3
 !**/tests/fixtures/**
 
 # ============================================================
@@ -60,3 +63,4 @@ desktop.ini
 .vscode/*
 !.vscode/extensions.json
 *.log
+

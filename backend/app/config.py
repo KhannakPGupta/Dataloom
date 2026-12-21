@@ -6,7 +6,6 @@ from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# Look for a .env file in backend/.env first, falling back to the repo root .env
 _BACKEND_DIR = Path(__file__).resolve().parent.parent
 _REPO_ROOT = _BACKEND_DIR.parent
 
@@ -22,7 +21,7 @@ class Settings(BaseSettings):
 
     # General server settings
     app_name: str = "Dataloom Backend"
-    app_version: str = "0.1.0"
+    app_version: str = "0.2.0"
     app_env: Literal["development", "staging", "production"] = "development"
     backend_host: str = "127.0.0.1"
     backend_port: int = 8000
@@ -33,15 +32,21 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
 
-    # Supabase / Database settings
-    supabase_url: str = ""
-    supabase_anon_key: str = ""
-    supabase_service_role_key: str = ""
-    supabase_jwt_secret: str = ""
-    database_url: str = ""
+    # Database (SQLite locally; Neon Postgres via DATABASE_URL when deployed)
+    database_url: str = f"sqlite:///{(_BACKEND_DIR / 'dataloom.db').as_posix()}"
 
-    # Local-only auth bypass when Supabase is not yet configured (never active in production)
+    # Built-in JWT authentication settings
+    jwt_secret_key: str = "dataloom-dev-jwt-secret-change-before-deploying-32b"
+    jwt_algorithm: str = "HS256"
+    jwt_expire_minutes: int = 1440  # 24 hours
+
+    # Local-only auth bypass (automatically disabled when app_env == "production")
     dev_auth_bypass: bool = False
+
+    # Research agent defaults & safety limits
+    default_max_pages: int = 25
+    default_max_duration_seconds: int = 300
+    max_allowed_pages: int = 100
 
     @property
     def cors_origins_list(self) -> list[str]:
@@ -65,39 +70,33 @@ class Settings(BaseSettings):
         return self.effective_llm_provider == "mock"
 
     @property
-    def is_supabase_configured(self) -> bool:
-        """True when Supabase URL and anon key are both present."""
-        return bool(self.supabase_url.strip() and self.supabase_anon_key.strip())
+    def normalized_database_url(self) -> str:
+        """Normalize postgres:// URLs from cloud providers for SQLAlchemy + psycopg."""
+        url = self.database_url.strip()
+        if url.startswith("postgres://"):
+            return "postgresql+psycopg://" + url[len("postgres://") :]
+        if url.startswith("postgresql://") and "+psycopg" not in url:
+            return "postgresql+psycopg://" + url[len("postgresql://") :]
+        return url
+
+    @property
+    def storage_mode(self) -> Literal["postgres", "sqlite"]:
+        """Report active database engine without exposing connection credentials."""
+        url = self.normalized_database_url
+        return "postgres" if url.startswith("postgresql") else "sqlite"
 
     @property
     def is_dev_auth_bypass_active(self) -> bool:
-        """Allow dev auth bypass only in non-production when Supabase is unconfigured."""
-        return (
-            self.app_env == "development"
-            and self.dev_auth_bypass
-            and not self.is_supabase_configured
-            and not self.supabase_jwt_secret.strip()
-        )
+        """Allow dev auth bypass strictly in development mode."""
+        return self.app_env == "development" and self.dev_auth_bypass
 
     @property
-    def auth_mode(self) -> Literal["supabase", "jwt_secret", "dev_bypass", "unconfigured"]:
-        """Describe how incoming Bearer tokens are verified."""
-        if self.supabase_jwt_secret.strip():
-            return "jwt_secret"
-        if self.is_supabase_configured:
-            return "supabase"
-        if self.is_dev_auth_bypass_active:
-            return "dev_bypass"
-        return "unconfigured"
-
-    @property
-    def storage_mode(self) -> Literal["supabase", "in_memory"]:
-        """Use Supabase PostgREST when configured, otherwise local in-memory storage."""
-        return "supabase" if self.is_supabase_configured else "in_memory"
+    def auth_mode(self) -> Literal["jwt", "dev_bypass"]:
+        """Describe how incoming requests are authenticated."""
+        return "dev_bypass" if self.is_dev_auth_bypass_active else "jwt"
 
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     """Return a cached Settings instance."""
     return Settings()
-

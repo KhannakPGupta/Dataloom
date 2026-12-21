@@ -1,30 +1,52 @@
-"""Core Pydantic models representing user profiles, templates, and auth payloads."""
+"""Pydantic models for built-in authentication, user profiles, templates, and lightweight history."""
 
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field
 
 
 class AuthenticatedUser(BaseModel):
-    """Identity extracted from a verified Supabase JWT (or explicit local dev user)."""
+    """Identity extracted from a verified Dataloom JWT (or explicit local dev user)."""
 
     id: str
-    email: str | None = None
-    role: str = "authenticated"
-    access_token: str = Field(default="", repr=False)
+    email: str
+    display_name: str
     is_dev_user: bool = False
 
 
+class SignupRequest(BaseModel):
+    """User registration payload."""
+
+    email: EmailStr
+    password: str = Field(..., min_length=8, max_length=128)
+    display_name: str | None = Field(default=None, min_length=1, max_length=120)
+
+
+class LoginRequest(BaseModel):
+    """User login payload."""
+
+    email: EmailStr
+    password: str = Field(..., min_length=1, max_length=128)
+
+
 class UserProfile(BaseModel):
-    """User preferences and retention settings stored in `public.profiles`."""
+    """Public user profile (never exposes password hash)."""
 
     id: str
-    email: str | None = None
-    display_name: str | None = None
+    email: str
+    display_name: str
     retention_days: int = Field(default=90, ge=1, le=3650)
     created_at: datetime
     updated_at: datetime
+
+
+class AuthTokenResponse(BaseModel):
+    """JWT access token returned on signup or login."""
+
+    access_token: str
+    token_type: str = "bearer"
+    user: UserProfile
 
 
 class UserProfileUpdate(BaseModel):
@@ -38,8 +60,7 @@ class MeResponse(BaseModel):
     """Authenticated user identity paired with their persisted profile."""
 
     user_id: str
-    email: str | None = None
-    role: str
+    email: str
     is_dev_user: bool = False
     profile: UserProfile
 
@@ -73,3 +94,20 @@ class TemplateRecord(BaseModel):
     schema_def: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime
+
+
+class ResearchHistoryEntry(BaseModel):
+    """Lightweight persisted summary of a research run (no heavy extracted rows stored)."""
+
+    id: str
+    user_id: str
+    domain: str
+    start_url: str
+    objective: str
+    status: str
+    pages_visited: int
+    records_extracted: int
+    export_filename: str | None = None
+    error_summary: str | None = None
+    created_at: datetime
+    completed_at: datetime | None = None

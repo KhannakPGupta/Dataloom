@@ -1,16 +1,15 @@
-"""User-scoped persistence repositories (InMemory for tests/offline dev, Supabase for live)."""
+"""SQLAlchemy user-scoped repository enforcing ownership on every database operation."""
 
-from abc import ABC, abstractmethod
 from datetime import datetime, timezone
-from typing import Callable
-from uuid import uuid4
 
-import httpx
-from fastapi import HTTPException, Request, status
+from fastapi import Request
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session, sessionmaker
 
-from app.config import Settings
+from app.db.models import ResearchHistoryORM, TemplateORM, UserORM
 from app.models.db import (
     AuthenticatedUser,
+    ResearchHistoryEntry,
     TemplateCreate,
     TemplateRecord,
     TemplateUpdate,
@@ -23,345 +22,303 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-class DataRepository(ABC):
-    """Contract enforcing user-ownership on every persistence operation."""
-
-    @abstractmethod
-    def get_or_create_profile(self, user: AuthenticatedUser) -> UserProfile:
-        raise NotImplementedError
-
-    @abstractmethod
-    def update_profile(
-        self, user: AuthenticatedUser, patch: UserProfileUpdate
-    ) -> UserProfile:
-        raise NotImplementedError
-
-    @abstractmethod
-    def delete_user_data(self, user: AuthenticatedUser) -> dict[str, int]:
-        raise NotImplementedError
-
-    @abstractmethod
-    def list_templates(self, user: AuthenticatedUser) -> list[TemplateRecord]:
-        raise NotImplementedError
-
-    @abstractmethod
-    def create_template(
-        self, user: AuthenticatedUser, payload: TemplateCreate
-    ) -> TemplateRecord:
-        raise NotImplementedError
-
-    @abstractmethod
-    def get_template(
-        self, user: AuthenticatedUser, template_id: str
-    ) -> TemplateRecord | None:
-        raise NotImplementedError
-
-    @abstractmethod
-    def update_template(
-        self, user: AuthenticatedUser, template_id: str, patch: TemplateUpdate
-    ) -> TemplateRecord | None:
-        raise NotImplementedError
-
-    @abstractmethod
-    def delete_template(self, user: AuthenticatedUser, template_id: str) -> bool:
-        raise NotImplementedError
+def _ensure_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
-class InMemoryRepository(DataRepository):
-    """Offline development & test repository with strict per-user ownership checks."""
-
-    def __init__(self) -> None:
-        self._profiles: dict[str, UserProfile] = {}
-        self._templates: dict[str, TemplateRecord] = {}
-
-    def get_or_create_profile(self, user: AuthenticatedUser) -> UserProfile:
-        profile = self._profiles.get(user.id)
-        if profile is None:
-            now = _utcnow()
-            default_name = (
-                user.email.split("@")[0] if user.email and "@" in user.email else "User"
-            )
-            profile = UserProfile(
-                id=user.id,
-                email=user.email,
-                display_name=default_name,
-                retention_days=90,
-                created_at=now,
-                updated_at=now,
-            )
-            self._profiles[user.id] = profile
-        return profile
-
-    def update_profile(
-        self, user: AuthenticatedUser, patch: UserProfileUpdate
-    ) -> UserProfile:
-        current = self.get_or_create_profile(user)
-        updates = patch.model_dump(exclude_unset=True)
-        updated = current.model_copy(update={**updates, "updated_at": _utcnow()})
-        self._profiles[user.id] = updated
-        return updated
-
-    def delete_user_data(self, user: AuthenticatedUser) -> dict[str, int]:
-        deleted_templates = 0
-        for tid in list(self._templates.keys()):
-            if self._templates[tid].user_id == user.id:
-                del self._templates[tid]
-                deleted_templates += 1
-
-        deleted_profile = 1 if self._profiles.pop(user.id, None) is not None else 0
-        return {
-            "templates_deleted": deleted_templates,
-            "profiles_deleted": deleted_profile,
-        }
-
-    def list_templates(self, user: AuthenticatedUser) -> list[TemplateRecord]:
-        items = [t for t in self._templates.values() if t.user_id == user.id]
-        items.sort(key=lambda item: item.updated_at, reverse=True)
-        return items
-
-    def create_template(
-        self, user: AuthenticatedUser, payload: TemplateCreate
-    ) -> TemplateRecord:
-        now = _utcnow()
-        record = TemplateRecord(
-            id=str(uuid4()),
-            user_id=user.id,
-            name=payload.name,
-            description=payload.description,
-            objective_template=payload.objective_template,
-            schema_def=payload.schema_def,
-            created_at=now,
-            updated_at=now,
-        )
-        self._templates[record.id] = record
-        return record
-
-    def get_template(
-        self, user: AuthenticatedUser, template_id: str
-    ) -> TemplateRecord | None:
-        record = self._templates.get(template_id)
-        if record is None or record.user_id != user.id:
-            return None
-        return record
-
-    def update_template(
-        self, user: AuthenticatedUser, template_id: str, patch: TemplateUpdate
-    ) -> TemplateRecord | None:
-        record = self.get_template(user, template_id)
-        if record is None:
-            return None
-        updates = patch.model_dump(exclude_unset=True)
-        updated = record.model_copy(update={**updates, "updated_at": _utcnow()})
-        self._templates[template_id] = updated
-        return updated
-
-    def delete_template(self, user: AuthenticatedUser, template_id: str) -> bool:
-        record = self.get_template(user, template_id)
-        if record is None:
-            return False
-        del self._templates[template_id]
-        return True
+def _to_profile(row: UserORM) -> UserProfile:
+    return UserProfile(
+        id=row.id,
+        email=row.email,
+        display_name=row.display_name,
+        retention_days=row.retention_days,
+        created_at=_ensure_utc(row.created_at) or _utcnow(),
+        updated_at=_ensure_utc(row.updated_at) or _utcnow(),
+    )
 
 
-class SupabaseRepository(DataRepository):
-    """Supabase PostgREST repository forwarding the user's JWT so Postgres RLS applies."""
+def _to_template(row: TemplateORM) -> TemplateRecord:
+    return TemplateRecord(
+        id=row.id,
+        user_id=row.user_id,
+        name=row.name,
+        description=row.description,
+        objective_template=row.objective_template,
+        schema_def=row.schema_def or {},
+        created_at=_ensure_utc(row.created_at) or _utcnow(),
+        updated_at=_ensure_utc(row.updated_at) or _utcnow(),
+    )
 
-    def __init__(
+
+def _to_history(row: ResearchHistoryORM) -> ResearchHistoryEntry:
+    return ResearchHistoryEntry(
+        id=row.id,
+        user_id=row.user_id,
+        domain=row.domain,
+        start_url=row.start_url,
+        objective=row.objective,
+        status=row.status,
+        pages_visited=row.pages_visited,
+        records_extracted=row.records_extracted,
+        export_filename=row.export_filename,
+        error_summary=row.error_summary,
+        created_at=_ensure_utc(row.created_at) or _utcnow(),
+        completed_at=_ensure_utc(row.completed_at),
+    )
+
+
+class SQLRepository:
+    """User-scoped persistence backed by SQLAlchemy (SQLite locally, Neon Postgres on deploy)."""
+
+    def __init__(self, session_factory: sessionmaker[Session]) -> None:
+        self._session_factory = session_factory
+
+    # --- Users & Profiles ---
+
+    def get_user_by_email(self, email: str) -> UserORM | None:
+        normalized = email.strip().lower()
+        with self._session_factory() as session:
+            return session.scalar(select(UserORM).where(UserORM.email == normalized))
+
+    def get_user_by_id(self, user_id: str) -> UserORM | None:
+        with self._session_factory() as session:
+            return session.get(UserORM, user_id)
+
+    def create_user(
         self,
-        settings: Settings,
-        http_client_factory: Callable[[], httpx.Client] | None = None,
-    ) -> None:
-        self._base_url = f"{settings.supabase_url.rstrip('/')}/rest/v1"
-        self._anon_key = settings.supabase_anon_key
-        self._client_factory = http_client_factory
-
-    def _headers(self, user: AuthenticatedUser, prefer: str | None = None) -> dict[str, str]:
-        headers = {
-            "apikey": self._anon_key,
-            "Authorization": f"Bearer {user.access_token}",
-            "Content-Type": "application/json",
-        }
-        if prefer:
-            headers["Prefer"] = prefer
-        return headers
-
-    def _request(
-        self,
-        method: str,
-        path: str,
-        user: AuthenticatedUser,
         *,
-        params: dict[str, str] | None = None,
-        json_body: dict | None = None,
-        prefer: str | None = None,
-    ) -> httpx.Response:
-        url = f"{self._base_url}/{path.lstrip('/')}"
-        headers = self._headers(user, prefer=prefer)
-        client = (
-            self._client_factory()
-            if self._client_factory is not None
-            else httpx.Client(timeout=15.0)
-        )
-        try:
-            response = client.request(
-                method, url, headers=headers, params=params, json=json_body
+        email: str,
+        password_hash: str,
+        display_name: str | None = None,
+        user_id: str | None = None,
+    ) -> UserProfile:
+        normalized = email.strip().lower()
+        name = (display_name or normalized.split("@")[0]).strip()
+        with self._session_factory() as session:
+            row = UserORM(
+                email=normalized,
+                password_hash=password_hash,
+                display_name=name,
             )
-        except httpx.HTTPError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Database service is currently unreachable.",
-            ) from exc
-        finally:
-            client.close()
+            if user_id:
+                row.id = user_id
+            session.add(row)
+            session.commit()
+            session.refresh(row)
+            return _to_profile(row)
 
-        if response.status_code >= 400:
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=f"Supabase storage request failed ({response.status_code}).",
+    def get_or_create_dev_user(
+        self, *, user_id: str, email: str, display_name: str
+    ) -> UserProfile:
+        with self._session_factory() as session:
+            row = session.get(UserORM, user_id)
+            if row is not None:
+                return _to_profile(row)
+            row = UserORM(
+                id=user_id,
+                email=email,
+                password_hash="!dev-bypass-user",
+                display_name=display_name,
             )
-        return response
+            session.add(row)
+            session.commit()
+            session.refresh(row)
+            return _to_profile(row)
 
-    def get_or_create_profile(self, user: AuthenticatedUser) -> UserProfile:
-        resp = self._request(
-            "GET",
-            "profiles",
-            user,
-            params={"id": f"eq.{user.id}", "select": "*"},
-        )
-        rows = resp.json()
-        if rows:
-            return UserProfile.model_validate(rows[0])
-
-        default_name = (
-            user.email.split("@")[0] if user.email and "@" in user.email else "User"
-        )
-        created = self._request(
-            "POST",
-            "profiles",
-            user,
-            json_body={
-                "id": user.id,
-                "email": user.email,
-                "display_name": default_name,
-            },
-            prefer="return=representation",
-        )
-        return UserProfile.model_validate(created.json()[0])
+    def get_profile(self, user: AuthenticatedUser) -> UserProfile | None:
+        with self._session_factory() as session:
+            row = session.get(UserORM, user.id)
+            return _to_profile(row) if row is not None else None
 
     def update_profile(
         self, user: AuthenticatedUser, patch: UserProfileUpdate
-    ) -> UserProfile:
-        self.get_or_create_profile(user)
-        updates = patch.model_dump(exclude_unset=True)
-        if not updates:
-            return self.get_or_create_profile(user)
-        resp = self._request(
-            "PATCH",
-            "profiles",
-            user,
-            params={"id": f"eq.{user.id}"},
-            json_body=updates,
-            prefer="return=representation",
-        )
-        return UserProfile.model_validate(resp.json()[0])
+    ) -> UserProfile | None:
+        with self._session_factory() as session:
+            row = session.get(UserORM, user.id)
+            if row is None:
+                return None
+            updates = patch.model_dump(exclude_unset=True)
+            for field, value in updates.items():
+                setattr(row, field, value)
+            row.updated_at = _utcnow()
+            session.commit()
+            session.refresh(row)
+            return _to_profile(row)
 
-    def delete_user_data(self, user: AuthenticatedUser) -> dict[str, int]:
-        counts: dict[str, int] = {}
-        for table in ("templates", "exports", "dataset_records", "datasets", "task_pages", "research_tasks"):
-            resp = self._request(
-                "DELETE",
-                table,
-                user,
-                params={"user_id": f"eq.{user.id}"},
-                prefer="return=representation",
+    def delete_user_account(self, user: AuthenticatedUser) -> dict[str, int]:
+        """Delete user account and cascade-delete all owned templates and history."""
+        with self._session_factory() as session:
+            templates_count = (
+                session.execute(
+                    delete(TemplateORM).where(TemplateORM.user_id == user.id)
+                ).rowcount
+                or 0
             )
-            counts[f"{table}_deleted"] = len(resp.json())
+            history_count = (
+                session.execute(
+                    delete(ResearchHistoryORM).where(ResearchHistoryORM.user_id == user.id)
+                ).rowcount
+                or 0
+            )
+            user_count = (
+                session.execute(delete(UserORM).where(UserORM.id == user.id)).rowcount or 0
+            )
+            session.commit()
+            return {
+                "users_deleted": user_count,
+                "templates_deleted": templates_count,
+                "history_deleted": history_count,
+            }
 
-        prof_resp = self._request(
-            "DELETE",
-            "profiles",
-            user,
-            params={"id": f"eq.{user.id}"},
-            prefer="return=representation",
-        )
-        counts["profiles_deleted"] = len(prof_resp.json())
-        return counts
+    # --- Templates (User-Scoped) ---
 
     def list_templates(self, user: AuthenticatedUser) -> list[TemplateRecord]:
-        resp = self._request(
-            "GET",
-            "templates",
-            user,
-            params={
-                "user_id": f"eq.{user.id}",
-                "order": "updated_at.desc",
-                "select": "*",
-            },
-        )
-        return [TemplateRecord.model_validate(row) for row in resp.json()]
+        with self._session_factory() as session:
+            rows = session.scalars(
+                select(TemplateORM)
+                .where(TemplateORM.user_id == user.id)
+                .order_by(TemplateORM.updated_at.desc())
+            ).all()
+            return [_to_template(r) for r in rows]
 
     def create_template(
         self, user: AuthenticatedUser, payload: TemplateCreate
     ) -> TemplateRecord:
-        resp = self._request(
-            "POST",
-            "templates",
-            user,
-            json_body={
-                "user_id": user.id,
-                "name": payload.name,
-                "description": payload.description,
-                "objective_template": payload.objective_template,
-                "schema_def": payload.schema_def,
-            },
-            prefer="return=representation",
-        )
-        return TemplateRecord.model_validate(resp.json()[0])
+        with self._session_factory() as session:
+            row = TemplateORM(
+                user_id=user.id,
+                name=payload.name,
+                description=payload.description,
+                objective_template=payload.objective_template,
+                schema_def=payload.schema_def,
+            )
+            session.add(row)
+            session.commit()
+            session.refresh(row)
+            return _to_template(row)
 
     def get_template(
         self, user: AuthenticatedUser, template_id: str
     ) -> TemplateRecord | None:
-        resp = self._request(
-            "GET",
-            "templates",
-            user,
-            params={
-                "id": f"eq.{template_id}",
-                "user_id": f"eq.{user.id}",
-                "select": "*",
-            },
-        )
-        rows = resp.json()
-        return TemplateRecord.model_validate(rows[0]) if rows else None
+        with self._session_factory() as session:
+            row = session.scalar(
+                select(TemplateORM).where(
+                    TemplateORM.id == template_id,
+                    TemplateORM.user_id == user.id,
+                )
+            )
+            return _to_template(row) if row is not None else None
 
     def update_template(
         self, user: AuthenticatedUser, template_id: str, patch: TemplateUpdate
     ) -> TemplateRecord | None:
-        updates = patch.model_dump(exclude_unset=True)
-        if not updates:
-            return self.get_template(user, template_id)
-        resp = self._request(
-            "PATCH",
-            "templates",
-            user,
-            params={"id": f"eq.{template_id}", "user_id": f"eq.{user.id}"},
-            json_body=updates,
-            prefer="return=representation",
-        )
-        rows = resp.json()
-        return TemplateRecord.model_validate(rows[0]) if rows else None
+        with self._session_factory() as session:
+            row = session.scalar(
+                select(TemplateORM).where(
+                    TemplateORM.id == template_id,
+                    TemplateORM.user_id == user.id,
+                )
+            )
+            if row is None:
+                return None
+            for field, value in patch.model_dump(exclude_unset=True).items():
+                setattr(row, field, value)
+            row.updated_at = _utcnow()
+            session.commit()
+            session.refresh(row)
+            return _to_template(row)
 
     def delete_template(self, user: AuthenticatedUser, template_id: str) -> bool:
-        resp = self._request(
-            "DELETE",
-            "templates",
-            user,
-            params={"id": f"eq.{template_id}", "user_id": f"eq.{user.id}"},
-            prefer="return=representation",
-        )
-        return len(resp.json()) > 0
+        with self._session_factory() as session:
+            deleted = (
+                session.execute(
+                    delete(TemplateORM).where(
+                        TemplateORM.id == template_id,
+                        TemplateORM.user_id == user.id,
+                    )
+                ).rowcount
+                or 0
+            )
+            session.commit()
+            return deleted > 0
+
+    # --- Lightweight Research History (Metadata Only) ---
+
+    def upsert_history_summary(
+        self,
+        *,
+        task_id: str,
+        user_id: str,
+        domain: str,
+        start_url: str,
+        objective: str,
+        status: str,
+        pages_visited: int,
+        records_extracted: int,
+        export_filename: str | None = None,
+        error_summary: str | None = None,
+        completed_at: datetime | None = None,
+    ) -> ResearchHistoryEntry:
+        with self._session_factory() as session:
+            row = session.scalar(
+                select(ResearchHistoryORM).where(
+                    ResearchHistoryORM.id == task_id,
+                    ResearchHistoryORM.user_id == user_id,
+                )
+            )
+            if row is None:
+                row = ResearchHistoryORM(
+                    id=task_id,
+                    user_id=user_id,
+                    domain=domain,
+                    start_url=start_url,
+                    objective=objective,
+                    status=status,
+                    pages_visited=pages_visited,
+                    records_extracted=records_extracted,
+                    export_filename=export_filename,
+                    error_summary=error_summary,
+                    completed_at=completed_at,
+                )
+                session.add(row)
+            else:
+                row.status = status
+                row.pages_visited = pages_visited
+                row.records_extracted = records_extracted
+                if export_filename is not None:
+                    row.export_filename = export_filename
+                row.error_summary = error_summary
+                row.completed_at = completed_at
+            session.commit()
+            session.refresh(row)
+            return _to_history(row)
+
+    def list_history(self, user: AuthenticatedUser) -> list[ResearchHistoryEntry]:
+        with self._session_factory() as session:
+            rows = session.scalars(
+                select(ResearchHistoryORM)
+                .where(ResearchHistoryORM.user_id == user.id)
+                .order_by(ResearchHistoryORM.created_at.desc())
+            ).all()
+            return [_to_history(r) for r in rows]
+
+    def delete_history_entry(self, user: AuthenticatedUser, history_id: str) -> bool:
+        with self._session_factory() as session:
+            deleted = (
+                session.execute(
+                    delete(ResearchHistoryORM).where(
+                        ResearchHistoryORM.id == history_id,
+                        ResearchHistoryORM.user_id == user.id,
+                    )
+                ).rowcount
+                or 0
+            )
+            session.commit()
+            return deleted > 0
 
 
-def get_repository(request: Request) -> DataRepository:
-    """FastAPI dependency returning the app's configured DataRepository."""
+def get_repository(request: Request) -> SQLRepository:
+    """FastAPI dependency returning the app's configured SQLRepository."""
     return request.app.state.repository
