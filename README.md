@@ -1,0 +1,39 @@
+# Dataloom
+
+**AI-Powered Autonomous Website Research and Data Collection Agent**
+
+> **The user asks. Dataloom researches. Excel is ready.**
+
+Dataloom is a general-purpose AI research agent that accepts a natural-language objective on any website, plans how to find the requested information, navigates across search results, listings, pagination, and detail pages, extracts and cleans structured records, and downloads a formatted Excel (`.xlsx`) workbook directly to the user's computer.
+
+## Core Components
+
+- **Chrome Extension (Side Panel, Manifest V3):** Natural-language task input, live research plan & editable column schema preview, active-tab autonomous browsing with pause/resume/stop controls, and direct local `.xlsx` / `.csv` / `.json` downloads.
+- **Backend Research Engine (Python + FastAPI):** Modular, domain-agnostic AI pipeline (task interpretation, dynamic schema generation, planning, relevance filtering, structured extraction, deduplication, validation, and styled Excel workbook generation) powered by the Gemini API (with an explicit offline Mock Mode for development).
+- **Companion Website (React + TypeScript + Tailwind CSS):** Manage saved datasets in a spreadsheet-like editor, browse research history, reuse optional templates, and manage privacy/account settings.
+- **Database & Auth (Supabase / PostgreSQL):** Private per-user datasets with JSONB flexibility and Row Level Security (RLS).
+
+## Repository Structure
+
+```text
+Dataloom/
+├── backend/     # Python FastAPI research engine & Excel export service
+├── extension/   # Chrome Manifest V3 Side Panel extension (React + TypeScript)
+├── website/     # Companion web dashboard (React + TypeScript + Tailwind CSS)
+├── supabase/    # PostgreSQL migrations and Row Level Security policies
+└── docs/        # Architecture notes and testing guides
+```
+
+## Status
+
+Currently in active step-by-step development:
+- [x] Step 1: Repository initialization, safety files, and monorepo layout
+- [ ] Step 2: Backend foundation & health check
+- [ ] Step 3: Supabase auth & database schema
+- [ ] Step 4: Autonomous research agent engine
+- [ ] Step 5: Excel (`.xlsx`), CSV, and JSON export engine
+- [ ] Step 6: Chrome Side Panel extension & active-tab automation
+- [ ] Step 7: Companion website dashboard
+- [ ] Step 8: End-to-end MVP testing (product research & recipe research)
+
+*(Setup and run instructions will be documented here as each module is built.)*
