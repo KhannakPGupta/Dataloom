@@ -29,7 +29,7 @@ Dataloom/
 Currently in active step-by-step development:
 - [x] Step 1: Repository initialization, safety files, and monorepo layout
 - [x] Step 2: Backend foundation & health check
-- [ ] Step 3: Supabase auth & database schema
+- [x] Step 3: Supabase auth & database schema (see [docs/supabase-setup.md](docs/supabase-setup.md))
 - [ ] Step 4: Autonomous research agent engine
 - [ ] Step 5: Excel (`.xlsx`), CSV, and JSON export engine
 - [ ] Step 6: Chrome Side Panel extension & active-tab automation
