@@ -1,0 +1,62 @@
+# ============================================================
+# Secrets & Environment Variables (NEVER commit real keys)
+# ============================================================
+.env
+.env.local
+.env.*.local
+!.env.example
+*.pem
+*.key
+
+# ============================================================
+# Python (Backend)
+# ============================================================
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+
+# ============================================================
+# Node / TypeScript (Chrome Extension & Companion Website)
+# ============================================================
+node_modules/
+dist/
+build/
+.vite/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Chrome Extension packaged artifacts
+*.crx
+*.zip
+
+# ============================================================
+# Generated Exports & Temporary Data
+# ============================================================
+exports/
+*.xlsx
+*.xls
+*.csv
+!**/tests/fixtures/**
+
+# ============================================================
+# OS & Editor Files
+# ============================================================
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.log
