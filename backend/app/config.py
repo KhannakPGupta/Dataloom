@@ -33,11 +33,15 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
 
-    # Supabase / Database settings (populated in Step 3)
+    # Supabase / Database settings
     supabase_url: str = ""
     supabase_anon_key: str = ""
     supabase_service_role_key: str = ""
+    supabase_jwt_secret: str = ""
     database_url: str = ""
+
+    # Local-only auth bypass when Supabase is not yet configured (never active in production)
+    dev_auth_bypass: bool = False
 
     @property
     def cors_origins_list(self) -> list[str]:
@@ -60,8 +64,40 @@ class Settings(BaseSettings):
         """True whenever Dataloom is operating in offline development mock mode."""
         return self.effective_llm_provider == "mock"
 
+    @property
+    def is_supabase_configured(self) -> bool:
+        """True when Supabase URL and anon key are both present."""
+        return bool(self.supabase_url.strip() and self.supabase_anon_key.strip())
+
+    @property
+    def is_dev_auth_bypass_active(self) -> bool:
+        """Allow dev auth bypass only in non-production when Supabase is unconfigured."""
+        return (
+            self.app_env == "development"
+            and self.dev_auth_bypass
+            and not self.is_supabase_configured
+            and not self.supabase_jwt_secret.strip()
+        )
+
+    @property
+    def auth_mode(self) -> Literal["supabase", "jwt_secret", "dev_bypass", "unconfigured"]:
+        """Describe how incoming Bearer tokens are verified."""
+        if self.supabase_jwt_secret.strip():
+            return "jwt_secret"
+        if self.is_supabase_configured:
+            return "supabase"
+        if self.is_dev_auth_bypass_active:
+            return "dev_bypass"
+        return "unconfigured"
+
+    @property
+    def storage_mode(self) -> Literal["supabase", "in_memory"]:
+        """Use Supabase PostgREST when configured, otherwise local in-memory storage."""
+        return "supabase" if self.is_supabase_configured else "in_memory"
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     """Return a cached Settings instance."""
     return Settings()
+
