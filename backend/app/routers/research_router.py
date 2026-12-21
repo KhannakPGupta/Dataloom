@@ -1,10 +1,18 @@
 """Authenticated API routes for Dataloom's autonomous website research engine."""
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import Response
 
 from app.auth import get_current_user
 from app.db.repository import SQLRepository, get_repository
 from app.engine.orchestrator import ResearchOrchestrator
+from app.export.exporters import (
+    ExportFormat,
+    build_csv_bytes,
+    build_default_filename,
+    build_json_bytes,
+    build_xlsx_bytes,
+)
 from app.models.db import AuthenticatedUser, ResearchHistoryEntry
 from app.models.research import (
     ExtractedRecord,
@@ -53,12 +61,19 @@ def plan_research_task(
     orchestrator: ResearchOrchestrator = Depends(get_orchestrator),
 ) -> TaskSessionState:
     """Analyze the current website + user objective and return an editable plan & schema."""
-    return orchestrator.create_plan(
-        user=user,
-        objective=payload.objective,
-        initial_page=payload.initial_page,
-        limits=payload.limits,
-    )
+    try:
+        return orchestrator.create_plan(
+            user=user,
+            objective=payload.objective,
+            initial_page=payload.initial_page,
+            limits=payload.limits,
+            continue_workbook_id=payload.continue_workbook_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
 
 
 @router.get("/{task_id}", response_model=TaskSessionState)
@@ -242,6 +257,98 @@ def delete_extracted_record(
         )
 
 
+@router.get("/{task_id}/export")
+def export_research_task(
+    task_id: str,
+    format: ExportFormat = Query(default="xlsx"),
+    filename: str | None = Query(default=None),
+    save_to_account: bool = Query(default=False),
+    user: AuthenticatedUser = Depends(get_current_user),
+    orchestrator: ResearchOrchestrator = Depends(get_orchestrator),
+    repo: SQLRepository = Depends(get_repository),
+) -> Response:
+    """Generate and stream .xlsx, .csv, or .json for immediate local computer download."""
+    state = orchestrator.get_task(user, task_id)
+    if state is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Research task not found.",
+        )
+
+    out_filename = build_default_filename(
+        state.schema_def.dataset_name, format, custom_filename=filename
+    )
+    summary_meta = {
+        "objective": state.objective,
+        "domain": state.domain,
+        "domains": [state.domain],
+        "pages_visited": state.stats.pages_visited,
+        "pages_skipped": state.stats.pages_skipped,
+        "ai_provider": state.ai_disclosure.provider,
+        "notice": state.notice or "",
+    }
+
+    extra_headers: dict[str, str] = {}
+    if save_to_account:
+        xlsx_filename = build_default_filename(
+            state.schema_def.dataset_name, "xlsx", custom_filename=filename
+        )
+        xlsx_bytes = build_xlsx_bytes(
+            schema=state.schema_def,
+            records=state.records,
+            summary_meta=summary_meta,
+        )
+        try:
+            saved = repo.save_or_update_workbook(
+                user=user,
+                name=state.schema_def.dataset_name,
+                filename=xlsx_filename,
+                objective=state.objective,
+                domains=[state.domain],
+                primary_sheet=state.schema_def.primary_sheet,
+                schema_def=state.schema_def.model_dump(),
+                record_count=len(state.records),
+                xlsx_bytes=xlsx_bytes,
+                workbook_id=state.continue_workbook_id,
+            )
+            extra_headers["X-Dataloom-Workbook-Id"] = saved.id
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=str(exc),
+            ) from exc
+    else:
+        xlsx_bytes = None
+
+    if format == "xlsx":
+        content = xlsx_bytes or build_xlsx_bytes(
+            schema=state.schema_def,
+            records=state.records,
+            summary_meta=summary_meta,
+        )
+        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    elif format == "csv":
+        content = build_csv_bytes(schema=state.schema_def, records=state.records)
+        media_type = "text/csv; charset=utf-8"
+    else:
+        content = build_json_bytes(
+            schema=state.schema_def,
+            records=state.records,
+            summary_meta=summary_meta,
+        )
+        media_type = "application/json; charset=utf-8"
+
+    orchestrator.record_export(user=user, task_id=task_id, filename=out_filename)
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{out_filename}"',
+            **extra_headers,
+        },
+    )
+
+
 @router.delete("/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
 def clear_ephemeral_task(
     task_id: str,
@@ -255,3 +362,4 @@ def clear_ephemeral_task(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Research task not found.",
         )
+

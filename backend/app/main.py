@@ -8,7 +8,7 @@ from app.db.database import Base, create_db_engine, create_session_factory
 from app.db.repository import SQLRepository
 from app.engine.llm_client import LLMClient, build_llm_client
 from app.engine.orchestrator import ResearchOrchestrator
-from app.routers import auth_router, research_router, templates_router
+from app.routers import auth_router, research_router, templates_router, workbooks_router
 
 
 def create_app(
@@ -50,11 +50,13 @@ def create_app(
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["Content-Disposition", "X-Dataloom-Workbook-Id"],
     )
 
     application.include_router(auth_router.router)
     application.include_router(templates_router.router)
     application.include_router(research_router.router)
+    application.include_router(workbooks_router.router)
 
     @application.get("/", tags=["system"])
     def root() -> dict[str, str]:
