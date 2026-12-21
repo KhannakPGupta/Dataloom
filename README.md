@@ -32,7 +32,7 @@ Currently in active step-by-step development:
 - [x] Step 4: Autonomous research agent engine (Gemini structured outputs + domain-agnostic Mock Mode, planning, multi-page navigation, relevance filtering, merging, deduplication, & guardrails)
 - [x] Step 5: Excel (`.xlsx`), CSV, and JSON export engine + user-saved Excel workbooks ("Continue Later" across sessions & websites)
 - [x] Step 6: Chrome Side Panel extension & active-tab automation (`extension/`)
-- [ ] Step 7: Companion website dashboard
+- [x] Step 7: Companion website dashboard (`website/`, deploy-ready for Vercel Free Tier)
 - [ ] Step 8: End-to-end MVP testing (product research & recipe research)
 
 ## Running the Backend Locally
@@ -62,3 +62,13 @@ npm run build
 2. Turn on **Developer mode** (top right).
 3. Click **Load unpacked** and select `Dataloom/extension/dist`.
 4. Pin **Dataloom** and click its toolbar icon on any website to open the Side Panel.
+
+## Running the Companion Website Locally
+
+```powershell
+cd website
+npm install
+npm run dev
+```
+
+Open `http://localhost:5173` to sign in, preview saved Excel workbooks, inspect research history, manage reusable templates, and adjust privacy settings.
