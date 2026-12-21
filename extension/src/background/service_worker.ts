@@ -1,0 +1,313 @@
+/**
+ * Chrome Manifest V3 Background Service Worker for Dataloom.
+ *
+ * Coordinates multi-page navigation on the user's active tab, talks to the
+ * FastAPI backend research loop, and triggers local file downloads (.xlsx/.csv/.json)
+ * via chrome.downloads.download.
+ */
+
+import { api } from "../shared/api";
+import type {
+  ActiveTabInfo,
+  ExtensionMessage,
+  NextAction,
+  PageSnapshot,
+  TaskSessionState,
+} from "../shared/types";
+
+interface LoopHandle {
+  cancelled: boolean;
+  tabId: number;
+}
+
+const activeLoops = new Map<string, LoopHandle>();
+
+// Open the Side Panel automatically when the user clicks the Dataloom toolbar icon
+if (chrome.sidePanel?.setPanelBehavior) {
+  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {
+    // ignore on unsupported Chrome versions
+  });
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function getActiveTab(): Promise<ActiveTabInfo> {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab?.id || !tab.url) {
+    throw new Error("No active webpage tab found. Open a website first.");
+  }
+  if (!/^https?:\/\//i.test(tab.url)) {
+    throw new Error("Dataloom can only research standard http:// or https:// websites.");
+  }
+  const parsed = new URL(tab.url);
+  return {
+    tabId: tab.id,
+    url: tab.url,
+    domain: parsed.hostname.replace(/^www\./i, "").toLowerCase(),
+    title: tab.title || parsed.hostname,
+  };
+}
+
+async function ensureContentScript(tabId: number): Promise<void> {
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    files: ["content.js"],
+  });
+}
+
+async function captureTabSnapshot(tabId: number): Promise<PageSnapshot> {
+  await ensureContentScript(tabId);
+  const response = (await chrome.tabs.sendMessage(tabId, {
+    type: "CONTENT_CAPTURE_SNAPSHOT",
+  } satisfies ExtensionMessage)) as { ok: boolean; snapshot?: PageSnapshot; error?: string };
+
+  if (!response?.ok || !response.snapshot) {
+    throw new Error(response?.error || "Failed to read webpage content.");
+  }
+  return response.snapshot;
+}
+
+function waitForTabComplete(tabId: number, timeoutMs = 15000): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      chrome.tabs.onUpdated.removeListener(listener);
+      clearTimeout(timer);
+      resolve();
+    };
+    const listener = (updatedTabId: number, info: chrome.tabs.TabChangeInfo) => {
+      if (updatedTabId === tabId && info.status === "complete") {
+        done();
+      }
+    };
+    chrome.tabs.onUpdated.addListener(listener);
+    const timer = setTimeout(done, timeoutMs);
+  });
+}
+
+function broadcastMessage(msg: ExtensionMessage): void {
+  chrome.runtime.sendMessage(msg).catch(() => {
+    // Side Panel may be closed momentarily; state stays live on backend
+  });
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+async function runResearchLoop(
+  taskId: string,
+  tabId: number,
+  initialAction: NextAction
+): Promise<void> {
+  // Cancel any stale loop for the same task
+  const existing = activeLoops.get(taskId);
+  if (existing) existing.cancelled = true;
+
+  const handle: LoopHandle = { cancelled: false, tabId };
+  activeLoops.set(taskId, handle);
+
+  let currentAction: NextAction = initialAction;
+
+  try {
+    while (!handle.cancelled) {
+      if (
+        currentAction.action_type === "finish" ||
+        currentAction.action_type === "pause_for_user"
+      ) {
+        break;
+      }
+
+      let failedUrl: string | undefined;
+      let pageError: string | undefined;
+
+      try {
+        if (currentAction.action_type === "navigate" && currentAction.target_url) {
+          failedUrl = currentAction.target_url;
+          const loadPromise = waitForTabComplete(tabId);
+          await chrome.tabs.update(tabId, { url: currentAction.target_url });
+          await loadPromise;
+        } else if (
+          currentAction.action_type === "search" ||
+          currentAction.action_type === "click" ||
+          currentAction.action_type === "paginate" ||
+          currentAction.action_type === "scroll"
+        ) {
+          await ensureContentScript(tabId);
+          const loadPromise =
+            currentAction.action_type === "scroll"
+              ? Promise.resolve()
+              : waitForTabComplete(tabId, 6000);
+
+          const execRes = (await chrome.tabs.sendMessage(tabId, {
+            type: "CONTENT_EXECUTE_ACTION",
+            action: currentAction,
+          } satisfies ExtensionMessage)) as {
+            ok: boolean;
+            targetUrl?: string;
+            error?: string;
+          };
+
+          if (!execRes?.ok) {
+            throw new Error(execRes?.error || "Browser action failed.");
+          }
+
+          if (execRes.targetUrl) {
+            failedUrl = execRes.targetUrl;
+            const navPromise = waitForTabComplete(tabId);
+            await chrome.tabs.update(tabId, { url: execRes.targetUrl });
+            await navPromise;
+          } else {
+            await loadPromise;
+          }
+        }
+      } catch (navErr) {
+        pageError = navErr instanceof Error ? navErr.message : "Navigation error.";
+      }
+
+      if (handle.cancelled) break;
+
+      // Polite pause so dynamic pages finish rendering and site rate limits are respected
+      await sleep(1100);
+      if (handle.cancelled) break;
+
+      let stepRes;
+      if (pageError) {
+        stepRes = await api.submitStep(taskId, {
+          page_error: pageError,
+          failed_url: failedUrl,
+        });
+      } else {
+        try {
+          const snapshot = await captureTabSnapshot(tabId);
+          stepRes = await api.submitStep(taskId, { page: snapshot });
+        } catch (capErr) {
+          const tab = await chrome.tabs.get(tabId);
+          stepRes = await api.submitStep(taskId, {
+            page_error: capErr instanceof Error ? capErr.message : "Page capture error.",
+            failed_url: tab.url,
+          });
+        }
+      }
+
+      const updatedTask: TaskSessionState = stepRes.task;
+      currentAction = stepRes.next_action;
+
+      broadcastMessage({
+        type: "TASK_STATE_UPDATED",
+        task: updatedTask,
+        lastAction: currentAction,
+      });
+
+      if (
+        updatedTask.status === "paused" ||
+        updatedTask.status === "stopped" ||
+        updatedTask.status === "completed" ||
+        updatedTask.status === "failed"
+      ) {
+        break;
+      }
+
+      // Respect configured polite delay between navigations
+      const delay = Math.max(350, Math.min(updatedTask.limits.polite_delay_ms, 5000));
+      await sleep(delay);
+    }
+  } catch (err) {
+    broadcastMessage({
+      type: "LOOP_ERROR",
+      message: err instanceof Error ? err.message : "Research loop stopped unexpectedly.",
+    });
+  } finally {
+    if (activeLoops.get(taskId) === handle) {
+      activeLoops.delete(taskId);
+    }
+  }
+}
+
+chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendResponse) => {
+  (async () => {
+    try {
+      if (message.type === "GET_ACTIVE_TAB_INFO") {
+        const info = await getActiveTab();
+        sendResponse({ ok: true, tab: info });
+        return;
+      }
+
+      if (message.type === "CAPTURE_ACTIVE_PAGE") {
+        const tab = await getActiveTab();
+        const snapshot = await captureTabSnapshot(tab.tabId);
+        sendResponse({ ok: true, snapshot, tab });
+        return;
+      }
+
+      if (
+        message.type === "START_RESEARCH_LOOP" ||
+        message.type === "RESUME_RESEARCH_LOOP"
+      ) {
+        const tab = await getActiveTab();
+        const action =
+          message.type === "START_RESEARCH_LOOP"
+            ? message.firstAction
+            : message.nextAction;
+        // Fire-and-forget loop; updates stream via TASK_STATE_UPDATED messages
+        void runResearchLoop(message.taskId, tab.tabId, action);
+        sendResponse({ ok: true });
+        return;
+      }
+
+      if (
+        message.type === "PAUSE_RESEARCH_LOOP" ||
+        message.type === "STOP_RESEARCH_LOOP"
+      ) {
+        const handle = activeLoops.get(message.taskId);
+        if (handle) {
+          handle.cancelled = true;
+          activeLoops.delete(message.taskId);
+        }
+        sendResponse({ ok: true });
+        return;
+      }
+
+      if (message.type === "DOWNLOAD_EXPORT") {
+        const result = await api.fetchExportBytes(
+          message.taskId,
+          message.format,
+          message.filename,
+          message.saveToAccount
+        );
+        const base64 = arrayBufferToBase64(result.bytes);
+        const dataUrl = `data:${result.contentType};base64,${base64}`;
+        const downloadId = await chrome.downloads.download({
+          url: dataUrl,
+          filename: result.filename,
+          saveAs: false,
+          conflictAction: "uniquify",
+        });
+        sendResponse({
+          ok: true,
+          downloadId,
+          filename: result.filename,
+          workbookId: result.workbookId,
+        });
+        return;
+      }
+    } catch (err) {
+      sendResponse({
+        ok: false,
+        error: err instanceof Error ? err.message : "Extension background error.",
+      });
+    }
+  })();
+
+  return true;
+});
