@@ -30,7 +30,7 @@ Currently in active step-by-step development:
 - [x] Step 2: Backend foundation & health check
 - [x] Step 3: Built-in JWT auth & SQLAlchemy database (SQLite locally → Neon Postgres on deploy — see [docs/database-and-deploy.md](docs/database-and-deploy.md))
 - [x] Step 4: Autonomous research agent engine (Gemini structured outputs + domain-agnostic Mock Mode, planning, multi-page navigation, relevance filtering, merging, deduplication, & guardrails)
-- [ ] Step 5: Excel (`.xlsx`), CSV, and JSON export engine
+- [x] Step 5: Excel (`.xlsx`), CSV, and JSON export engine + user-saved Excel workbooks ("Continue Later" across sessions & websites)
 - [ ] Step 6: Chrome Side Panel extension & active-tab automation
 - [ ] Step 7: Companion website dashboard
 - [ ] Step 8: End-to-end MVP testing (product research & recipe research)
