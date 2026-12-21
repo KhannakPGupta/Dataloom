@@ -111,3 +111,35 @@ class ResearchHistoryEntry(BaseModel):
     error_summary: str | None = None
     created_at: datetime
     completed_at: datetime | None = None
+
+
+class SavedWorkbookMeta(BaseModel):
+    """Metadata summary for a user-saved Excel (.xlsx) workbook (no raw bytes)."""
+
+    id: str
+    user_id: str
+    name: str
+    filename: str
+    objective: str
+    domains: list[str] = Field(default_factory=list)
+    primary_sheet: str
+    schema_def: dict[str, Any] = Field(default_factory=dict)
+    record_count: int
+    file_size_bytes: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class SavedWorkbookRename(BaseModel):
+    """Rename a saved workbook or adjust its download filename."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=180)
+    filename: str | None = Field(default=None, min_length=1, max_length=255)
+
+
+class SaveWorkbookFromTaskRequest(BaseModel):
+    """Optional overrides when saving a task's Excel workbook to the user's account."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=180)
+    filename: str | None = Field(default=None, min_length=1, max_length=255)
+    workbook_id: str | None = None

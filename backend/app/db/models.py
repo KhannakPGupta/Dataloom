@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, DateTime, ForeignKey, Integer, LargeBinary, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.database import Base
@@ -36,6 +36,9 @@ class UserORM(Base):
         back_populates="user", cascade="all, delete-orphan"
     )
     research_history: Mapped[list["ResearchHistoryORM"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    saved_workbooks: Mapped[list["SavedWorkbookORM"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
 
@@ -82,3 +85,30 @@ class ResearchHistoryORM(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     user: Mapped[UserORM] = relationship(back_populates="research_history")
+
+
+class SavedWorkbookORM(Base):
+    """User-saved Excel (.xlsx) workbook that can be re-downloaded or continued later."""
+
+    __tablename__ = "saved_workbooks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(180), nullable=False)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    objective: Mapped[str] = mapped_column(Text, nullable=False)
+    domains: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    primary_sheet: Mapped[str] = mapped_column(String(64), nullable=False, default="Results")
+    schema_def: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    record_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    file_size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    xlsx_bytes: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+    user: Mapped[UserORM] = relationship(back_populates="saved_workbooks")
+
