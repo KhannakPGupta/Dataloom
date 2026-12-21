@@ -1,0 +1,660 @@
+"""Stateful autonomous website research orchestrator (Steps 1-8 of Dataloom's pipeline)."""
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any
+from uuid import uuid4
+
+from app.config import Settings
+from app.db.repository import SQLRepository
+from app.engine.llm_client import LLMClient
+from app.engine.normalizer import (
+    canonicalize_url,
+    extract_domain,
+    merge_and_validate_record,
+    same_domain,
+)
+from app.models.db import AuthenticatedUser
+from app.models.research import (
+    AIDisclosure,
+    DatasetSchema,
+    ExtractedRecord,
+    NextAction,
+    PageSnapshot,
+    PageVisitLog,
+    TaskLimits,
+    TaskSessionState,
+)
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+@dataclass
+class _TaskRuntime:
+    """In-memory runtime queues for an active ephemeral research task."""
+
+    state: TaskSessionState
+    initial_page: PageSnapshot
+    url_queue: list[str] = field(default_factory=list)
+    visited_canonicals: set[str] = field(default_factory=set)
+    queued_canonicals: set[str] = field(default_factory=set)
+    listing_previews: dict[str, dict[str, Any]] = field(default_factory=dict)
+    search_submitted: bool = False
+    scroll_attempts: int = 0
+
+
+class ResearchOrchestrator:
+    """Coordinates planning, multi-page navigation, relevance filtering, merging, and controls."""
+
+    def __init__(
+        self,
+        *,
+        settings: Settings,
+        llm_client: LLMClient,
+        repository: SQLRepository,
+    ) -> None:
+        self._settings = settings
+        self._llm = llm_client
+        self._repo = repository
+        self._sessions: dict[str, _TaskRuntime] = {}
+
+    def _build_disclosure(self) -> AIDisclosure:
+        if self._llm.is_mock:
+            return AIDisclosure(
+                provider="mock",
+                is_mock_mode=True,
+                external_ai_used=False,
+                message=(
+                    "DEV MOCK MODE: Running locally with generic heuristics. "
+                    "No webpage content is sent to external AI APIs."
+                ),
+            )
+        return AIDisclosure(
+            provider="gemini",
+            is_mock_mode=False,
+            external_ai_used=True,
+            message=(
+                f"Sanitized text snippets from visited pages are sent to Google Gemini "
+                f"({self._settings.gemini_model}) to plan navigation and extract requested fields."
+            ),
+        )
+
+    def _get_runtime(self, user: AuthenticatedUser, task_id: str) -> _TaskRuntime | None:
+        rt = self._sessions.get(task_id)
+        if rt is None or rt.state.user_id != user.id:
+            return None
+        return rt
+
+    def _sync_history(self, state: TaskSessionState) -> None:
+        """Persist only lightweight task summary metadata (no heavy extracted rows)."""
+        error_summary = "; ".join(state.errors[-3:]) if state.errors else None
+        self._repo.upsert_history_summary(
+            task_id=state.id,
+            user_id=state.user_id,
+            domain=state.domain,
+            start_url=state.start_url,
+            objective=state.objective,
+            status=state.status,
+            pages_visited=state.stats.pages_visited,
+            records_extracted=state.stats.records_extracted,
+            error_summary=error_summary,
+            completed_at=state.completed_at,
+        )
+
+    # --- 1. Planning & User Schema Customization ---
+
+    def create_plan(
+        self,
+        *,
+        user: AuthenticatedUser,
+        objective: str,
+        initial_page: PageSnapshot,
+        limits: TaskLimits | None = None,
+    ) -> TaskSessionState:
+        plan_output = self._llm.plan_research(objective, initial_page)
+        effective_limits = limits or TaskLimits(
+            max_pages=self._settings.default_max_pages,
+            max_duration_seconds=self._settings.default_max_duration_seconds,
+        )
+        effective_limits.max_pages = min(
+            effective_limits.max_pages, self._settings.max_allowed_pages
+        )
+
+        domain = initial_page.domain or extract_domain(initial_page.url)
+        state = TaskSessionState(
+            id=str(uuid4()),
+            user_id=user.id,
+            objective=objective.strip(),
+            domain=domain,
+            start_url=initial_page.url,
+            current_url=initial_page.url,
+            status="awaiting_approval",
+            research_plan=plan_output.plan,
+            schema_def=plan_output.schema_def,
+            limits=effective_limits,
+            ai_disclosure=self._build_disclosure(),
+        )
+        self._sessions[state.id] = _TaskRuntime(state=state, initial_page=initial_page)
+        self._sync_history(state)
+        return state
+
+    def update_config(
+        self,
+        *,
+        user: AuthenticatedUser,
+        task_id: str,
+        schema_def: DatasetSchema | None = None,
+        limits: TaskLimits | None = None,
+    ) -> TaskSessionState | None:
+        rt = self._get_runtime(user, task_id)
+        if rt is None:
+            return None
+        if schema_def is not None:
+            rt.state.schema_def = schema_def
+        if limits is not None:
+            limits.max_pages = min(limits.max_pages, self._settings.max_allowed_pages)
+            rt.state.limits = limits
+        return rt.state
+
+    # --- 2. Execution Controls (Start / Pause / Resume / Stop / Retry) ---
+
+    def start_task(
+        self, user: AuthenticatedUser, task_id: str
+    ) -> tuple[TaskSessionState, NextAction] | None:
+        rt = self._get_runtime(user, task_id)
+        if rt is None:
+            return None
+
+        rt.state.status = "running"
+        rt.state.started_at = rt.state.started_at or _utcnow()
+        rt.state.notice = None
+        self._sync_history(rt.state)
+
+        # Decide initial action using the analyzed start page
+        if (
+            rt.state.research_plan.strategy == "site_search"
+            and rt.initial_page.search_inputs
+            and rt.state.research_plan.suggested_search_queries
+            and not rt.search_submitted
+        ):
+            search_el = rt.initial_page.search_inputs[0]
+            query = rt.state.research_plan.suggested_search_queries[0]
+            rt.search_submitted = True
+            return rt.state, NextAction(
+                action_type="search",
+                target_handle=search_el.handle,
+                query=query,
+                reason=f"Searching the website for '{query}'.",
+            )
+
+        # Otherwise immediately evaluate the initial page as step 1
+        return self.process_step(user=user, task_id=task_id, page=rt.initial_page)
+
+    def pause_task(self, user: AuthenticatedUser, task_id: str) -> TaskSessionState | None:
+        rt = self._get_runtime(user, task_id)
+        if rt is None:
+            return None
+        if rt.state.status == "running":
+            rt.state.status = "paused"
+            rt.state.notice = "Research paused by user."
+            self._sync_history(rt.state)
+        return rt.state
+
+    def resume_task(
+        self, user: AuthenticatedUser, task_id: str
+    ) -> tuple[TaskSessionState, NextAction] | None:
+        rt = self._get_runtime(user, task_id)
+        if rt is None:
+            return None
+        rt.state.status = "running"
+        rt.state.notice = None
+        self._sync_history(rt.state)
+        return rt.state, self._decide_next_action(rt)
+
+    def stop_task(self, user: AuthenticatedUser, task_id: str) -> TaskSessionState | None:
+        rt = self._get_runtime(user, task_id)
+        if rt is None:
+            return None
+        rt.state.status = "stopped"
+        rt.state.completed_at = _utcnow()
+        rt.state.notice = "Research stopped by user. Collected records remain ready for export."
+        self._sync_history(rt.state)
+        return rt.state
+
+    def retry_failed_pages(
+        self, user: AuthenticatedUser, task_id: str
+    ) -> tuple[TaskSessionState, NextAction] | None:
+        rt = self._get_runtime(user, task_id)
+        if rt is None:
+            return None
+
+        requeued = 0
+        for log in rt.state.pages:
+            if log.status == "failed":
+                log.status = "queued"
+                log.error_message = None
+                rt.visited_canonicals.discard(log.canonical_url)
+                rt.queued_canonicals.discard(log.canonical_url)
+                if log.url not in rt.url_queue:
+                    rt.url_queue.append(log.url)
+                    rt.queued_canonicals.add(log.canonical_url)
+                requeued += 1
+
+        rt.state.stats.pages_failed = sum(1 for p in rt.state.pages if p.status == "failed")
+        rt.state.stats.queued_pages = len(rt.url_queue)
+        if requeued > 0:
+            rt.state.status = "running"
+            rt.state.completed_at = None
+            rt.state.notice = f"Requeued {requeued} failed page(s) for retry."
+            self._sync_history(rt.state)
+        return rt.state, self._decide_next_action(rt)
+
+    # --- 3. Core Multi-Page Research Step ---
+
+    def process_step(
+        self,
+        *,
+        user: AuthenticatedUser,
+        task_id: str,
+        page: PageSnapshot | None = None,
+        page_error: str | None = None,
+        failed_url: str | None = None,
+    ) -> tuple[TaskSessionState, NextAction] | None:
+        rt = self._get_runtime(user, task_id)
+        if rt is None:
+            return None
+
+        state = rt.state
+        if state.status in ("paused", "stopped", "completed"):
+            return state, NextAction(
+                action_type="pause_for_user" if state.status == "paused" else "finish",
+                reason=f"Task is currently {state.status}.",
+            )
+
+        # Handle failed navigation reported by extension
+        if page_error:
+            err_url = failed_url or state.current_url or state.start_url
+            canonical = canonicalize_url(err_url)
+            rt.queued_canonicals.discard(canonical)
+            self._record_page_log(
+                rt,
+                url=err_url,
+                canonical=canonical,
+                page_type="unknown",
+                status="failed",
+                error_message=page_error,
+            )
+            state.errors.append(f"{err_url}: {page_error}")
+            state.stats.pages_failed = sum(1 for p in state.pages if p.status == "failed")
+            self._sync_history(state)
+            return state, self._decide_next_action(rt)
+
+        if page is None:
+            return state, self._decide_next_action(rt)
+
+        state.current_url = page.url
+        canonical = canonicalize_url(page.url)
+
+        # Responsible browsing guardrail: NEVER bypass CAPTCHAs, logins, paywalls, or rate limits
+        if page.detected_blocker != "none":
+            blocker_messages = {
+                "captcha": "CAPTCHA verification detected. Dataloom will not bypass anti-bot gates.",
+                "login_wall": "Login required on this page. Sign in manually or extract only public content.",
+                "paywall": "Paywall or restricted access detected. Skipping restricted content.",
+                "rate_limit": "Website rate limit detected. Pausing to respect site limits.",
+            }
+            msg = blocker_messages[page.detected_blocker]
+            state.status = "paused"
+            state.notice = msg
+            state.errors.append(f"{page.url}: {msg}")
+            self._record_page_log(
+                rt,
+                url=page.url,
+                canonical=canonical,
+                page_type=page.page_hint,
+                status="blocked",
+                error_message=msg,
+            )
+            self._sync_history(state)
+            return state, NextAction(action_type="pause_for_user", reason=msg)
+
+        # Check time and page limits BEFORE processing more pages
+        if self._is_budget_exhausted(rt):
+            state.stats.limit_reached = True
+            state.stats.more_results_may_exist = bool(rt.url_queue) or bool(page.pagination_controls)
+            state.status = "completed"
+            state.completed_at = _utcnow()
+            state.notice = (
+                f"Reached configured limit ({state.limits.max_pages} pages / "
+                f"{state.limits.max_duration_seconds}s). "
+                + (
+                    "More matching results may exist beyond this limit."
+                    if state.stats.more_results_may_exist
+                    else "All discovered pages were processed."
+                )
+            )
+            self._sync_history(state)
+            return state, NextAction(action_type="finish", reason=state.notice)
+
+        # Mark current page visited
+        rt.visited_canonicals.add(canonical)
+        rt.queued_canonicals.discard(canonical)
+        state.stats.pages_visited += 1
+
+        evaluation = self._llm.evaluate_page(state.objective, state.research_plan, page)
+
+        if not evaluation.is_relevant:
+            state.stats.pages_skipped += 1
+            self._record_page_log(
+                rt,
+                url=page.url,
+                canonical=canonical,
+                page_type="irrelevant",
+                status="skipped",
+                relevance_reason=evaluation.reason,
+            )
+            self._sync_history(state)
+            return state, self._decide_next_action(rt)
+
+        # Listing / Search / Home page -> queue relevant same-domain detail links & pagination
+        if evaluation.page_kind in ("listing", "search", "home"):
+            self._record_page_log(
+                rt,
+                url=page.url,
+                canonical=canonical,
+                page_type=evaluation.page_kind,
+                status="visited",
+                relevance_reason=evaluation.reason,
+            )
+
+            # Save partial listing preview fields keyed by canonical URL for later merging
+            for preview in evaluation.listing_previews:
+                p_canonical = canonicalize_url(preview.url, base_url=page.url)
+                rt.listing_previews[p_canonical] = self._map_preview_fields(
+                    preview.fields, state.schema_def
+                )
+
+            # Record skipped candidate links so progress counters reflect intelligent filtering
+            for skipped in evaluation.skipped_links:
+                s_canonical = canonicalize_url(skipped.url, base_url=page.url)
+                if s_canonical not in rt.visited_canonicals:
+                    state.stats.pages_skipped += 1
+                    self._record_page_log(
+                        rt,
+                        url=skipped.url,
+                        canonical=s_canonical,
+                        page_type="irrelevant",
+                        status="skipped",
+                        relevance_reason=skipped.reason,
+                    )
+
+            # Enqueue relevant same-domain links
+            for raw_url in evaluation.relevant_urls:
+                full_url = canonicalize_url(raw_url, base_url=page.url)
+                if not same_domain(full_url, state.domain):
+                    continue
+                if full_url not in rt.visited_canonicals and full_url not in rt.queued_canonicals:
+                    rt.url_queue.append(full_url)
+                    rt.queued_canonicals.add(full_url)
+                    state.stats.relevant_found += 1
+                    self._record_page_log(
+                        rt,
+                        url=full_url,
+                        canonical=full_url,
+                        page_type="detail",
+                        status="queued",
+                    )
+
+            # Enqueue next pagination page at the end of the queue
+            if evaluation.pagination_url:
+                next_page_url = canonicalize_url(evaluation.pagination_url, base_url=page.url)
+                if (
+                    same_domain(next_page_url, state.domain)
+                    and next_page_url not in rt.visited_canonicals
+                    and next_page_url not in rt.queued_canonicals
+                ):
+                    rt.url_queue.append(next_page_url)
+                    rt.queued_canonicals.add(next_page_url)
+                    self._record_page_log(
+                        rt,
+                        url=next_page_url,
+                        canonical=next_page_url,
+                        page_type="listing",
+                        status="queued",
+                        relevance_reason="Next pagination result page.",
+                    )
+
+            # If infinite scroll exists and no new links were queued yet, allow controlled scrolling
+            if page.has_infinite_scroll and not rt.url_queue and rt.scroll_attempts < 3:
+                rt.scroll_attempts += 1
+                state.stats.queued_pages = len(rt.url_queue)
+                return state, NextAction(
+                    action_type="scroll",
+                    reason="Scrolling to load additional items from infinite-scroll listing.",
+                )
+
+            state.stats.queued_pages = len(rt.url_queue)
+            self._sync_history(state)
+            return state, self._decide_next_action(rt)
+
+        # Detail page -> extract structured fields, merge with listing preview, and deduplicate
+        extraction = self._llm.extract_record(state.objective, state.schema_def, page)
+        if not extraction.is_relevant:
+            state.stats.pages_skipped += 1
+            self._record_page_log(
+                rt,
+                url=page.url,
+                canonical=canonical,
+                page_type="irrelevant",
+                status="skipped",
+                relevance_reason=extraction.reason,
+            )
+            self._sync_history(state)
+            return state, self._decide_next_action(rt)
+
+        # Combine listing preview fields (if any) with detail page fields
+        combined_fields = dict(rt.listing_previews.get(canonical, {}))
+        for k, v in extraction.fields.items():
+            if v is not None:
+                combined_fields[k] = v
+
+        self._upsert_merged_record(rt, combined_fields, source_url=page.url)
+        self._record_page_log(
+            rt,
+            url=page.url,
+            canonical=canonical,
+            page_type="detail",
+            status="visited",
+            relevance_reason=extraction.reason,
+        )
+        state.stats.records_extracted = len(state.records)
+        state.stats.queued_pages = len(rt.url_queue)
+        self._sync_history(state)
+        return state, self._decide_next_action(rt)
+
+    # --- 4. Record Inspection & User Editing Before Export ---
+
+    def get_task(self, user: AuthenticatedUser, task_id: str) -> TaskSessionState | None:
+        rt = self._get_runtime(user, task_id)
+        return rt.state if rt is not None else None
+
+    def update_record(
+        self,
+        *,
+        user: AuthenticatedUser,
+        task_id: str,
+        record_id: str,
+        patch_data: dict[str, Any],
+    ) -> ExtractedRecord | None:
+        rt = self._get_runtime(user, task_id)
+        if rt is None:
+            return None
+        for idx, rec in enumerate(rt.state.records):
+            if rec.id == record_id:
+                merged = merge_and_validate_record(
+                    existing=rec,
+                    new_raw_fields=patch_data,
+                    source_url=rec.source_urls[0] if rec.source_urls else rt.state.start_url,
+                    schema=rt.state.schema_def,
+                    sheet_name=rec.sheet_name,
+                )
+                rt.state.records[idx] = merged
+                return merged
+        return None
+
+    def delete_record(
+        self, *, user: AuthenticatedUser, task_id: str, record_id: str
+    ) -> bool:
+        rt = self._get_runtime(user, task_id)
+        if rt is None:
+            return False
+        before = len(rt.state.records)
+        rt.state.records = [r for r in rt.state.records if r.id != record_id]
+        if len(rt.state.records) < before:
+            rt.state.stats.records_extracted = len(rt.state.records)
+            return True
+        return False
+
+    def clear_task_session(self, user: AuthenticatedUser, task_id: str) -> bool:
+        rt = self._get_runtime(user, task_id)
+        if rt is None:
+            return False
+        del self._sessions[task_id]
+        return True
+
+    # --- Internal Helpers ---
+
+    def _is_budget_exhausted(self, rt: _TaskRuntime) -> bool:
+        state = rt.state
+        if state.stats.pages_visited >= state.limits.max_pages:
+            return True
+        if state.started_at is not None:
+            elapsed = (_utcnow() - state.started_at).total_seconds()
+            if elapsed >= state.limits.max_duration_seconds:
+                return True
+        return False
+
+    def _decide_next_action(self, rt: _TaskRuntime) -> NextAction:
+        state = rt.state
+        if self._is_budget_exhausted(rt):
+            state.stats.limit_reached = True
+            state.stats.more_results_may_exist = bool(rt.url_queue)
+            state.status = "completed"
+            state.completed_at = _utcnow()
+            state.notice = (
+                f"Reached page/time limit ({state.limits.max_pages} pages). "
+                + (
+                    f"{len(rt.url_queue)} queued page(s) remain beyond the limit."
+                    if rt.url_queue
+                    else ""
+                )
+            ).strip()
+            self._sync_history(state)
+            return NextAction(action_type="finish", reason=state.notice)
+
+        while rt.url_queue:
+            next_url = rt.url_queue.pop(0)
+            canonical = canonicalize_url(next_url)
+            if canonical in rt.visited_canonicals:
+                continue
+            state.stats.queued_pages = len(rt.url_queue)
+            return NextAction(
+                action_type="navigate",
+                target_url=next_url,
+                reason=f"Visiting queued page ({len(rt.url_queue)} remaining in queue).",
+            )
+
+        state.status = "completed"
+        state.completed_at = _utcnow()
+        state.stats.queued_pages = 0
+        self._sync_history(state)
+        return NextAction(
+            action_type="finish",
+            reason=(
+                f"Research complete: visited {state.stats.pages_visited} page(s) "
+                f"and collected {state.stats.records_extracted} unique record(s)."
+            ),
+        )
+
+    def _map_preview_fields(
+        self, raw_preview: dict[str, Any], schema: DatasetSchema
+    ) -> dict[str, Any]:
+        """Map generic preview tokens (__title__, __price__) onto the dynamic schema columns."""
+        mapped: dict[str, Any] = {}
+        for k, v in raw_preview.items():
+            if k == "__title__" and schema.columns:
+                mapped[schema.columns[0].key] = v
+            elif k == "__price__":
+                price_col = next((c for c in schema.columns if c.type == "currency"), None)
+                if price_col is not None:
+                    mapped[price_col.key] = v
+            else:
+                mapped[k] = v
+        return mapped
+
+    def _upsert_merged_record(
+        self,
+        rt: _TaskRuntime,
+        raw_fields: dict[str, Any],
+        *,
+        source_url: str,
+    ) -> None:
+        candidate = merge_and_validate_record(
+            existing=None,
+            new_raw_fields=raw_fields,
+            source_url=source_url,
+            schema=rt.state.schema_def,
+        )
+        canonical_src = canonicalize_url(source_url)
+
+        for idx, existing in enumerate(rt.state.records):
+            existing_canonicals = {canonicalize_url(u) for u in existing.source_urls}
+            if (
+                existing.entity_key == candidate.entity_key
+                or canonical_src in existing_canonicals
+            ):
+                rt.state.records[idx] = merge_and_validate_record(
+                    existing=existing,
+                    new_raw_fields=raw_fields,
+                    source_url=source_url,
+                    schema=rt.state.schema_def,
+                )
+                return
+
+        rt.state.records.append(candidate)
+
+    def _record_page_log(
+        self,
+        rt: _TaskRuntime,
+        *,
+        url: str,
+        canonical: str,
+        page_type: str,
+        status: str,
+        relevance_reason: str | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        for log in rt.state.pages:
+            if log.canonical_url == canonical:
+                log.page_type = page_type  # type: ignore[assignment]
+                log.status = status  # type: ignore[assignment]
+                if relevance_reason is not None:
+                    log.relevance_reason = relevance_reason
+                log.error_message = error_message
+                if status in ("visited", "skipped", "failed", "blocked"):
+                    log.visited_at = _utcnow()
+                return
+
+        rt.state.pages.append(
+            PageVisitLog(
+                url=url,
+                canonical_url=canonical,
+                page_type=page_type,  # type: ignore[assignment]
+                status=status,  # type: ignore[assignment]
+                relevance_reason=relevance_reason,
+                error_message=error_message,
+                visited_at=_utcnow() if status != "queued" else None,
+            )
+        )
