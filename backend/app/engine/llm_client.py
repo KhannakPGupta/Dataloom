@@ -274,6 +274,14 @@ def _infer_column_type(label: str) -> ColumnType:
     return "text"
 
 
+_GENERIC_CONTAINER_NOUNS = {
+    "item", "items", "product", "products", "recipe", "recipes", "listing", "listings",
+    "result", "results", "entry", "entries", "record", "records", "post", "posts",
+    "article", "articles", "book", "books", "event", "events", "paper", "papers",
+    "tool", "tools", "property", "properties", "software",
+}
+
+
 def _extract_target_and_keywords(objective: str) -> tuple[str, list[str]]:
     """Infer target subject & topic keywords purely from the user's natural language."""
     # Capture the subject clause before "on this website" / "from this" / "and collect" / "."
@@ -283,7 +291,6 @@ def _extract_target_and_keywords(objective: str) -> tuple[str, list[str]]:
         flags=re.IGNORECASE,
     )
     target_phrase = subject_match.group(1).strip(" ,.;:") if subject_match else objective[:60].strip()
-    # Trim trailing "containing ..." helper words for cleaner search query
     tokens = [
         tok
         for tok in re.findall(r"[a-zA-Z0-9]+", target_phrase.lower())
@@ -300,7 +307,11 @@ def _extract_target_and_keywords(objective: str) -> tuple[str, list[str]]:
     for tok in tokens:
         if tok not in deduped:
             deduped.append(tok)
-    return target_phrase or "Matching Records", deduped[:6]
+
+    # Prefer specific distinguishing topic words over generic container nouns when both exist
+    specific = [tok for tok in deduped if tok not in _GENERIC_CONTAINER_NOUNS]
+    keywords = specific if specific else deduped
+    return target_phrase or "Matching Records", keywords[:6]
 
 
 def _extract_requested_columns(objective: str, target_entity: str) -> list[ColumnSchema]:
@@ -753,3 +764,4 @@ def build_llm_client(settings: Settings) -> LLMClient:
             model=settings.gemini_model,
         )
     return MockLLMClient()
+

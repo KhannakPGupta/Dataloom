@@ -14,6 +14,7 @@ from app.engine.normalizer import (
     merge_and_validate_record,
     same_domain,
 )
+from app.export.exporters import read_records_from_xlsx
 from app.models.db import AuthenticatedUser
 from app.models.research import (
     AIDisclosure,
@@ -112,6 +113,7 @@ class ResearchOrchestrator:
         objective: str,
         initial_page: PageSnapshot,
         limits: TaskLimits | None = None,
+        continue_workbook_id: str | None = None,
     ) -> TaskSessionState:
         plan_output = self._llm.plan_research(objective, initial_page)
         effective_limits = limits or TaskLimits(
@@ -121,6 +123,23 @@ class ResearchOrchestrator:
         effective_limits.max_pages = min(
             effective_limits.max_pages, self._settings.max_allowed_pages
         )
+
+        schema_def = plan_output.schema_def
+        seeded_records: list[ExtractedRecord] = []
+        notice: str | None = None
+
+        if continue_workbook_id:
+            loaded = self._repo.get_workbook_with_bytes(user, continue_workbook_id)
+            if loaded is None:
+                raise LookupError("Saved workbook not found.")
+            wb_meta, wb_bytes = loaded
+            if wb_meta.schema_def:
+                schema_def = DatasetSchema.model_validate(wb_meta.schema_def)
+            seeded_records = read_records_from_xlsx(wb_bytes, schema_def)
+            notice = (
+                f"Continuing in saved workbook '{wb_meta.filename}' "
+                f"({len(seeded_records)} existing record(s) loaded for merging & deduplication)."
+            )
 
         domain = initial_page.domain or extract_domain(initial_page.url)
         state = TaskSessionState(
@@ -132,13 +151,43 @@ class ResearchOrchestrator:
             current_url=initial_page.url,
             status="awaiting_approval",
             research_plan=plan_output.plan,
-            schema_def=plan_output.schema_def,
+            schema_def=schema_def,
             limits=effective_limits,
             ai_disclosure=self._build_disclosure(),
+            records=seeded_records,
+            notice=notice,
+            continue_workbook_id=continue_workbook_id,
         )
+        state.stats.records_extracted = len(seeded_records)
         self._sessions[state.id] = _TaskRuntime(state=state, initial_page=initial_page)
         self._sync_history(state)
         return state
+
+    def record_export(
+        self,
+        *,
+        user: AuthenticatedUser,
+        task_id: str,
+        filename: str,
+    ) -> None:
+        """Record exported filename in lightweight research history metadata."""
+        rt = self._get_runtime(user, task_id)
+        if rt is None:
+            return
+        state = rt.state
+        self._repo.upsert_history_summary(
+            task_id=state.id,
+            user_id=state.user_id,
+            domain=state.domain,
+            start_url=state.start_url,
+            objective=state.objective,
+            status=state.status,
+            pages_visited=state.stats.pages_visited,
+            records_extracted=state.stats.records_extracted,
+            export_filename=filename,
+            error_summary="; ".join(state.errors[-3:]) if state.errors else None,
+            completed_at=state.completed_at,
+        )
 
     def update_config(
         self,
