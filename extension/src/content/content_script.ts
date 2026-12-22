@@ -425,6 +425,34 @@ function buildSnapshotFromDocument(
     }
   });
 
+  // 3. Button-based "Load More" / "Next Page" pagination controls (common on React/Shopify sites)
+  if (paginationControls.length < 12) {
+    doc.querySelectorAll("button, [role='button']").forEach((btn) => {
+      if (paginationControls.length >= 12 || !isVisibleInLiveDoc(btn, isLiveDoc)) return;
+      const text = (
+        (isLiveDoc ? (btn as HTMLElement).innerText : btn.textContent) || ""
+      )
+        .replace(/\s+/g, " ")
+        .trim();
+      const aria = btn.getAttribute("aria-label") || "";
+      const label = `${text} ${aria}`.trim();
+      if (
+        /^(load more|show more|view more|more results|next|next page|›|»)$/i.test(label)
+      ) {
+        paginationControls.push({
+          handle: assignHandle(btn, counter, isLiveDoc),
+          tag: "button",
+          role: "pagination",
+          text: label.slice(0, 60),
+          href: null,
+          aria_label: aria || null,
+          section: classifySection(btn, doc),
+          snippet: "",
+        });
+      }
+    });
+  }
+
   const mainText = extractMainText(doc, isLiveDoc);
   const structuredBlocks = extractStructuredBlocks(doc, isLiveDoc);
   const pathLower = parsedUrl.pathname.toLowerCase();
@@ -587,13 +615,29 @@ function executeActionInPage(action: NextAction): {
       if (typeof form.requestSubmit === "function") {
         form.requestSubmit();
       } else {
-        form.submit();
+        const submitBtn = form.querySelector<HTMLElement>(
+          'button[type="submit"], input[type="submit"], button'
+        );
+        if (submitBtn) submitBtn.click();
+        else form.submit();
       }
       return { ok: true, navigated: true };
     }
 
+    // Modern React/SPA search bars often have a sibling search icon button without a <form>
+    const wrapper = input.parentElement?.parentElement || input.parentElement;
+    const siblingBtn = wrapper?.querySelector<HTMLElement>(
+      'button[type="submit"], button[aria-label*="search" i], button[class*="search" i]'
+    );
+    if (siblingBtn && siblingBtn !== input) {
+      siblingBtn.click();
+    }
+
     input.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true })
+    );
+    input.dispatchEvent(
+      new KeyboardEvent("keypress", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true })
     );
     input.dispatchEvent(
       new KeyboardEvent("keyup", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true })

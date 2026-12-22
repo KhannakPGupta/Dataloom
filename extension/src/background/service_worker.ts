@@ -179,9 +179,10 @@ async function runResearchLoop(
         ) {
           await ensureContentScript(tabId);
           const loadPromise =
-            currentAction.action_type === "scroll"
-              ? Promise.resolve()
-              : waitForTabComplete(tabId, 6000);
+            currentAction.action_type === "scroll" ||
+            currentAction.action_type === "paginate"
+              ? sleep(500)
+              : waitForTabComplete(tabId, 3000);
 
           const execRes = (await chrome.tabs.sendMessage(tabId, {
             type: "CONTENT_EXECUTE_ACTION",
