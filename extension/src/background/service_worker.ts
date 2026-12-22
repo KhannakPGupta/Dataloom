@@ -34,13 +34,21 @@ function sleep(ms: number): Promise<void> {
 }
 
 async function getActiveTab(): Promise<ActiveTabInfo> {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  let tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  let tab = tabs.find((t) => t.id && t.url && /^https?:\/\//i.test(t.url));
+
+  if (!tab) {
+    // Fallback: pick any active http(s) tab across normal browser windows
+    tabs = await chrome.tabs.query({ active: true, windowType: "normal" });
+    tab = tabs.find((t) => t.id && t.url && /^https?:\/\//i.test(t.url));
+  }
+
   if (!tab?.id || !tab.url) {
-    throw new Error("No active webpage tab found. Open a website first.");
+    throw new Error(
+      "No active webpage tab found. Click a website tab (http:// or https://) first."
+    );
   }
-  if (!/^https?:\/\//i.test(tab.url)) {
-    throw new Error("Dataloom can only research standard http:// or https:// websites.");
-  }
+
   const parsed = new URL(tab.url);
   return {
     tabId: tab.id,
@@ -311,3 +319,4 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
 
   return true;
 });
+

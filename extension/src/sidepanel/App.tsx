@@ -115,8 +115,22 @@ export function App() {
         setError(message.message);
       }
     };
+    const onTabActivated = () => {
+      void refreshActiveTab();
+    };
+    const onTabUpdated = (_tabId: number, info: chrome.tabs.TabChangeInfo) => {
+      if (info.status === "complete" || info.url) {
+        void refreshActiveTab();
+      }
+    };
     chrome.runtime.onMessage.addListener(onMessage);
-    return () => chrome.runtime.onMessage.removeListener(onMessage);
+    chrome.tabs.onActivated.addListener(onTabActivated);
+    chrome.tabs.onUpdated.addListener(onTabUpdated);
+    return () => {
+      chrome.runtime.onMessage.removeListener(onMessage);
+      chrome.tabs.onActivated.removeListener(onTabActivated);
+      chrome.tabs.onUpdated.removeListener(onTabUpdated);
+    };
   }, []);
 
   async function handleLogout() {
@@ -138,6 +152,32 @@ export function App() {
     setError(null);
 
     try {
+      // Refresh active tab and request host access ONLY for this specific website's origin
+      const tabRes = (await chrome.runtime.sendMessage({
+        type: "GET_ACTIVE_TAB_INFO",
+      } satisfies ExtensionMessage)) as {
+        ok: boolean;
+        tab?: ActiveTabInfo;
+        error?: string;
+      };
+      if (!tabRes?.ok || !tabRes.tab) {
+        throw new Error(
+          tabRes?.error || "No active webpage tab found. Open a website first."
+        );
+      }
+      setActiveTab(tabRes.tab);
+
+      const originPattern = `${new URL(tabRes.tab.url).origin}/*`;
+      const hasAccess = await chrome.permissions.contains({ origins: [originPattern] });
+      if (!hasAccess) {
+        const granted = await chrome.permissions.request({ origins: [originPattern] });
+        if (!granted) {
+          throw new Error(
+            `Permission to read pages on ${tabRes.tab.domain} was denied.`
+          );
+        }
+      }
+
       const capRes = (await chrome.runtime.sendMessage({
         type: "CAPTURE_ACTIVE_PAGE",
       } satisfies ExtensionMessage)) as {
