@@ -146,11 +146,11 @@ class ExtractedRecord(BaseModel):
 
 
 class TaskLimits(BaseModel):
-    """Configurable browsing safeguards so the user stays in full control."""
+    """Optional browsing pacing settings (no artificial page/time cutoff by default)."""
 
-    max_pages: int = Field(default=25, ge=1, le=100)
-    max_duration_seconds: int = Field(default=300, ge=15, le=3600)
-    polite_delay_ms: int = Field(default=1200, ge=250, le=10000)
+    max_pages: int | None = Field(default=None, ge=1)
+    max_duration_seconds: int | None = Field(default=None, ge=15)
+    polite_delay_ms: int = Field(default=0, ge=0, le=5000)
 
 
 class TaskStats(BaseModel):

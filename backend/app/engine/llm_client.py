@@ -204,8 +204,8 @@ class GeminiLLMClient(LLMClient):
             "page": {
                 "url": snapshot.url,
                 "title": snapshot.title,
-                "structured_blocks": snapshot.structured_blocks[:60],
-                "main_text": snapshot.main_text[:8000],
+                "structured_blocks": snapshot.structured_blocks[:200],
+                "main_text": snapshot.main_text[:20000],
             },
         }
         return self._generate_structured(

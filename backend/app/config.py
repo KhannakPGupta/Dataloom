@@ -43,11 +43,6 @@ class Settings(BaseSettings):
     # Local-only auth bypass (automatically disabled when app_env == "production")
     dev_auth_bypass: bool = False
 
-    # Research agent defaults & safety limits
-    default_max_pages: int = 25
-    default_max_duration_seconds: int = 300
-    max_allowed_pages: int = 100
-
     @property
     def cors_origins_list(self) -> list[str]:
         """Parse comma-separated CORS origins into a clean list."""

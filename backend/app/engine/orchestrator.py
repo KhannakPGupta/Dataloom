@@ -116,13 +116,7 @@ class ResearchOrchestrator:
         continue_workbook_id: str | None = None,
     ) -> TaskSessionState:
         plan_output = self._llm.plan_research(objective, initial_page)
-        effective_limits = limits or TaskLimits(
-            max_pages=self._settings.default_max_pages,
-            max_duration_seconds=self._settings.default_max_duration_seconds,
-        )
-        effective_limits.max_pages = min(
-            effective_limits.max_pages, self._settings.max_allowed_pages
-        )
+        effective_limits = limits or TaskLimits()
 
         schema_def = plan_output.schema_def
         seeded_records: list[ExtractedRecord] = []
@@ -203,7 +197,6 @@ class ResearchOrchestrator:
         if schema_def is not None:
             rt.state.schema_def = schema_def
         if limits is not None:
-            limits.max_pages = min(limits.max_pages, self._settings.max_allowed_pages)
             rt.state.limits = limits
         return rt.state
 
@@ -577,9 +570,15 @@ class ResearchOrchestrator:
 
     def _is_budget_exhausted(self, rt: _TaskRuntime) -> bool:
         state = rt.state
-        if state.stats.pages_visited >= state.limits.max_pages:
+        if (
+            state.limits.max_pages is not None
+            and state.stats.pages_visited >= state.limits.max_pages
+        ):
             return True
-        if state.started_at is not None:
+        if (
+            state.limits.max_duration_seconds is not None
+            and state.started_at is not None
+        ):
             elapsed = (_utcnow() - state.started_at).total_seconds()
             if elapsed >= state.limits.max_duration_seconds:
                 return True
