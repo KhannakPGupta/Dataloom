@@ -263,8 +263,8 @@ export function LandingAuth({ health, onAuthenticated }: LandingAuthProps) {
               Always Under Your Control
             </h3>
             <p className="text-xs text-[#4A4E47] leading-relaxed">
-              Configurable page and time limits, Pause/Stop/Retry controls, never invents
-              missing values, and automatically pauses at CAPTCHAs or login walls.
+              Full Pause, Stop, and Retry controls, exhaustive extraction without
+              inventing missing values, and automatic pauses at CAPTCHAs or login walls.
             </p>
           </div>
         </section>

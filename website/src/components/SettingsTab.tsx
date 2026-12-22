@@ -159,7 +159,7 @@ export function SettingsTab({
               </li>
               <li>
                 <strong>Respectful Automation:</strong> Dataloom never bypasses CAPTCHAs,
-                logins, or paywalls and stops automatically at configured limits.
+                logins, or paywalls and gives you live Pause, Stop, and Retry controls.
               </li>
             </ul>
           </div>
