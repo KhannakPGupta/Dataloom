@@ -35,7 +35,7 @@ export function SettingsTab({
         retention_days: retentionDays,
       });
       onUserUpdated(updated);
-      setSavedNotice("Profile preferences saved.");
+      setSavedNotice("Settings saved.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save settings.");
     } finally {
@@ -57,120 +57,136 @@ export function SettingsTab({
   }
 
   return (
-    <div className="space-y-6 max-w-2xl">
+    <div className="space-y-6 pb-2">
       <div className="border-b-2 border-[#1F2421] pb-4">
-        <div className="font-mono-atlas text-xs uppercase tracking-[0.18em] text-[#B56E2B]">
-          Chapter V · Instruments &amp; Governance
-        </div>
-        <h1 className="font-folio text-3xl font-bold text-[#1F2421] mt-1">
+        <h1 className="font-folio text-3xl font-bold text-[#1F2421]">
           Settings &amp; Privacy
         </h1>
+        <p className="text-sm text-[#4A4E47] mt-1">
+          Manage your profile, data retention preferences, and account ownership.
+        </p>
       </div>
 
-      {/* Profile & Retention */}
-      <form
-        onSubmit={handleSave}
-        className="border border-[#1F2421] bg-[#FAF6EC] p-6 space-y-4"
-      >
-        <div className="font-mono-atlas text-xs font-bold uppercase tracking-wider text-[#264E36]">
-          Researcher Profile &amp; Retention
-        </div>
-
-        <div>
-          <label className="block font-mono-atlas text-[11px] uppercase text-[#4A4E47] mb-1">
-            Email (read-only)
-          </label>
-          <input
-            type="email"
-            disabled
-            value={user.email}
-            className="w-full border border-[#D4CBB7] bg-[#EFE8D8] px-3 py-2 text-sm text-[#6E685C]"
-          />
-        </div>
-
-        <div>
-          <label className="block font-mono-atlas text-[11px] uppercase text-[#4A4E47] mb-1">
-            Display Name
-          </label>
-          <input
-            type="text"
-            required
-            value={displayName}
-            onChange={(e) => setDisplayName(e.target.value)}
-            className="atlas-input w-full px-3 py-2 text-sm"
-          />
-        </div>
-
-        <div>
-          <label className="block font-mono-atlas text-[11px] uppercase text-[#4A4E47] mb-1">
-            History Retention Window (days)
-          </label>
-          <input
-            type="number"
-            min={1}
-            max={3650}
-            value={retentionDays}
-            onChange={(e) => setRetentionDays(Number(e.target.value) || 90)}
-            className="atlas-input w-36 px-3 py-2 text-sm font-mono-atlas"
-          />
-        </div>
-
-        {savedNotice && (
-          <div className="border border-[#264E36]/40 bg-[#264E36]/10 px-3 py-2 text-xs text-[#264E36]">
-            {savedNotice}
-          </div>
-        )}
-        {error && (
-          <div className="border border-[#9E3329]/40 bg-[#9E3329]/8 px-3 py-2 text-xs text-[#9E3329]">
-            {error}
-          </div>
-        )}
-
-        <button
-          type="submit"
-          disabled={saving}
-          className="atlas-btn inline-flex items-center gap-1.5 px-4 py-2.5 font-mono-atlas text-xs font-semibold uppercase"
+      {/* Symmetric Two-Column Top Row */}
+      <div className="grid lg:grid-cols-2 gap-6 items-stretch">
+        {/* Profile & Retention */}
+        <form
+          onSubmit={handleSave}
+          className="border border-[#1F2421] bg-[#FAF6EC] p-5 flex flex-col justify-between gap-4"
         >
-          <Save className="w-3.5 h-3.5" />
-          {saving ? "Saving..." : "Save Changes"}
-        </button>
-      </form>
+          <div className="space-y-4">
+            <div className="font-mono-atlas text-xs font-bold uppercase tracking-wider text-[#264E36]">
+              Profile &amp; Data Retention
+            </div>
 
-      {/* Transparency & System Status */}
-      <div className="folio-card p-6 space-y-3">
-        <div className="flex items-center gap-2 font-mono-atlas text-xs font-bold uppercase tracking-wider text-[#1F2421]">
-          <Shield className="w-4 h-4 text-[#264E36]" />
-          Privacy &amp; Processing Disclosure
+            <div>
+              <label className="block font-mono-atlas text-[11px] uppercase text-[#4A4E47] mb-1">
+                Email (read-only)
+              </label>
+              <input
+                type="email"
+                disabled
+                value={user.email}
+                className="w-full border border-[#D4CBB7] bg-[#EFE8D8] px-3 py-2 text-sm text-[#6E685C]"
+              />
+            </div>
+
+            <div>
+              <label className="block font-mono-atlas text-[11px] uppercase text-[#4A4E47] mb-1">
+                Display Name
+              </label>
+              <input
+                type="text"
+                required
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                className="atlas-input w-full px-3 py-2 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block font-mono-atlas text-[11px] uppercase text-[#4A4E47] mb-1">
+                History Retention (days)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={3650}
+                value={retentionDays}
+                onChange={(e) => setRetentionDays(Number(e.target.value) || 90)}
+                className="atlas-input w-36 px-3 py-2 text-sm font-mono-atlas"
+              />
+            </div>
+
+            {savedNotice && (
+              <div className="border border-[#264E36]/40 bg-[#264E36]/10 px-3 py-2 text-xs text-[#264E36]">
+                {savedNotice}
+              </div>
+            )}
+            {error && (
+              <div className="border border-[#9E3329]/40 bg-[#9E3329]/8 px-3 py-2 text-xs text-[#9E3329]">
+                {error}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="submit"
+            disabled={saving}
+            className="atlas-btn inline-flex items-center justify-center gap-1.5 px-4 py-2.5 font-mono-atlas text-xs font-semibold uppercase"
+          >
+            <Save className="w-3.5 h-3.5" />
+            {saving ? "Saving..." : "Save Changes"}
+          </button>
+        </form>
+
+        {/* Privacy & Processing Disclosure */}
+        <div className="folio-card p-5 flex flex-col justify-between gap-4">
+          <div className="space-y-4">
+            <div className="flex items-center gap-2 font-mono-atlas text-xs font-bold uppercase tracking-wider text-[#1F2421]">
+              <Shield className="w-4 h-4 text-[#264E36]" />
+              Privacy &amp; Processing Disclosure
+            </div>
+            <ul className="text-xs text-[#4A4E47] space-y-3 list-disc pl-5 leading-relaxed">
+              <li>
+                <strong>Local Excel First:</strong> Exports download directly to your
+                computer. Workbooks are stored in your account only when you choose to
+                save them for Continue-Later access.
+              </li>
+              <li>
+                <strong>Zero Browsing History Collection:</strong> The Chrome Side Panel
+                only reads the active tab when you explicitly start a research task.
+              </li>
+              <li>
+                <strong>Respectful Automation:</strong> Dataloom never bypasses CAPTCHAs,
+                logins, or paywalls and stops automatically at configured limits.
+              </li>
+            </ul>
+          </div>
+
+          <div className="folio-inset p-3 font-mono-atlas text-[11px] text-[#4A4E47] space-y-1">
+            <div>
+              <span className="font-bold text-[#1F2421]">BACKEND:</span>{" "}
+              {getApiBaseUrl()}
+            </div>
+            <div>
+              <span className="font-bold text-[#1F2421]">MODE:</span>{" "}
+              {health
+                ? `${health.mock_mode ? "Dev Mock Mode" : "Gemini Live"} · ${health.storage_mode}`
+                : "offline"}
+            </div>
+          </div>
         </div>
-        <ul className="text-xs text-[#4A4E47] space-y-2 list-disc pl-5 leading-relaxed">
-          <li>
-            <strong>Local Excel First:</strong> Spreadsheets download straight to your
-            computer. Folios are stored in your account only when you choose to save them
-            for Continue-Later access.
-          </li>
-          <li>
-            <strong>Zero Browsing History Tracking:</strong> The Chrome Side Panel only
-            inspects the active webpage when you launch an expedition.
-          </li>
-          <li>
-            <strong>Connected Engine:</strong>{" "}
-            <code className="font-mono-atlas text-[#1F2421]">{getApiBaseUrl()}</code> (
-            {health
-              ? `${health.mock_mode ? "Dev Mock Mode" : "Gemini Live"} · ${health.storage_mode}`
-              : "offline"}
-            )
-          </li>
-        </ul>
       </div>
 
-      {/* Danger Zone — Permanent Deletion */}
-      <div className="border border-[#9E3329] bg-[#9E3329]/6 p-6 space-y-3">
+      {/* Full-Width Danger Zone */}
+      <div className="border border-[#9E3329] bg-[#9E3329]/6 p-5 space-y-3">
         <div className="font-mono-atlas text-xs font-bold uppercase tracking-wider text-[#9E3329]">
           Permanent Account Deletion
         </div>
         <p className="text-xs text-[#5E231D] leading-relaxed">
-          Deletes your account along with all saved Excel folios, field briefs, and
-          expedition history. This action is permanent and cannot be undone.
+          Permanently deletes your account along with all saved Excel workbooks,
+          templates, and research history. This action cannot be undone.
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <input

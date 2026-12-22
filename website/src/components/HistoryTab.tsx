@@ -32,12 +32,12 @@ export function HistoryTab({ history, onRefresh }: HistoryTabProps) {
     <div className="space-y-6">
       <div className="border-b-2 border-[#1F2421] pb-4 flex flex-wrap items-end justify-between gap-4">
         <div>
-          <div className="font-mono-atlas text-xs uppercase tracking-[0.18em] text-[#B56E2B]">
-            Chapter III · Chronological Record
-          </div>
-          <h1 className="font-folio text-3xl font-bold text-[#1F2421] mt-1">
-            Expedition Log
+          <h1 className="font-folio text-3xl font-bold text-[#1F2421]">
+            Research History
           </h1>
+          <p className="text-sm text-[#4A4E47] mt-1">
+            Summary log of your previous research instructions, websites, and exports.
+          </p>
         </div>
 
         <div className="flex items-center gap-2 w-full sm:w-auto font-mono-atlas text-xs">
@@ -67,8 +67,8 @@ export function HistoryTab({ history, onRefresh }: HistoryTabProps) {
 
       <div className="border border-[#1F2421] bg-[#FFFDF8] overflow-hidden">
         {filtered.length === 0 ? (
-          <div className="p-10 text-center font-folio italic text-sm text-[#6E685C]">
-            No matching expedition entries recorded yet.
+          <div className="p-10 text-center text-sm text-[#6E685C]">
+            No matching research history entries yet.
           </div>
         ) : (
           <div className="overflow-x-auto">

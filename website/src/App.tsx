@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import {
-  Compass,
+  LayoutDashboard,
   FileSpreadsheet,
-  ScrollText,
+  History,
   BookMarked,
   SlidersHorizontal,
   LogOut,
@@ -88,7 +88,7 @@ export function App() {
   if (booting) {
     return (
       <div className="min-h-screen flex items-center justify-center font-folio italic text-base text-[#4A4E47]">
-        Opening Dataloom Folio...
+        Loading Dataloom...
       </div>
     );
   }
@@ -107,52 +107,44 @@ export function App() {
 
   const navItems: {
     id: TabId;
-    numeral: string;
     label: string;
     icon: React.ReactNode;
     badge?: number;
   }[] = [
-    { id: "overview", numeral: "I.", label: "Overview", icon: <Compass className="w-4 h-4" /> },
+    { id: "overview", label: "Overview", icon: <LayoutDashboard className="w-4 h-4" /> },
     {
       id: "workbooks",
-      numeral: "II.",
-      label: "My Folios",
+      label: "My Workbooks",
       icon: <FileSpreadsheet className="w-4 h-4" />,
       badge: workbooks.length,
     },
     {
       id: "history",
-      numeral: "III.",
-      label: "Expedition Log",
-      icon: <ScrollText className="w-4 h-4" />,
+      label: "Research History",
+      icon: <History className="w-4 h-4" />,
       badge: history.length,
     },
     {
       id: "templates",
-      numeral: "IV.",
-      label: "Field Briefs",
+      label: "Templates",
       icon: <BookMarked className="w-4 h-4" />,
       badge: templates.length,
     },
     {
       id: "settings",
-      numeral: "V.",
       label: "Settings",
       icon: <SlidersHorizontal className="w-4 h-4" />,
     },
   ];
 
   return (
-    <div className="min-h-screen p-3 sm:p-5 lg:p-6">
-      <div className="max-w-7xl mx-auto folio-frame min-h-[calc(100vh-3rem)] flex flex-col lg:flex-row overflow-hidden">
-        {/* Left Archival Index Sidebar */}
+    <div className="min-h-screen lg:h-screen p-3 sm:p-5 lg:p-6 flex items-stretch justify-center overflow-hidden">
+      {/* Fixed-height symmetric outer frame; inner content scrolls cleanly */}
+      <div className="w-full max-w-7xl folio-frame lg:h-full flex flex-col lg:flex-row overflow-hidden">
+        {/* Left Navigation Sidebar */}
         <aside className="lg:w-64 bg-[#FAF6EC] border-b lg:border-b-0 lg:border-r border-[#C8BFA8] p-5 flex flex-col justify-between gap-6 shrink-0">
           <div className="space-y-6">
-            {/* Masthead Emblem */}
             <div className="border-b-2 border-[#1F2421] pb-4 space-y-1">
-              <div className="font-mono-atlas text-[10px] uppercase tracking-[0.2em] text-[#B56E2B]">
-                Cartographer's Desk
-              </div>
               <div className="font-folio text-2xl font-bold tracking-tight text-[#1F2421] leading-none">
                 Dataloom
               </div>
@@ -161,7 +153,6 @@ export function App() {
               </div>
             </div>
 
-            {/* Roman Numeral Chapter Nav */}
             <nav className="space-y-1">
               {navItems.map((item) => {
                 const active = activeTab === item.id;
@@ -180,13 +171,6 @@ export function App() {
                     }`}
                   >
                     <span className="flex items-center gap-2.5">
-                      <span
-                        className={`font-folio italic text-xs w-5 text-left ${
-                          active ? "text-[#E6D5B8]" : "text-[#B56E2B]"
-                        }`}
-                      >
-                        {item.numeral}
-                      </span>
                       {item.icon}
                       <span>{item.label}</span>
                     </span>
@@ -240,8 +224,8 @@ export function App() {
           </div>
         </aside>
 
-        {/* Main Folio Page */}
-        <main className="flex-1 p-6 sm:p-8 lg:p-10 bg-[#FFFDF8] overflow-y-auto">
+        {/* Fixed-Frame Scrollable Main Content */}
+        <main className="flex-1 min-h-0 p-6 sm:p-8 bg-[#FFFDF8] overflow-y-auto folio-scroll">
           <div className="max-w-5xl mx-auto">
             {activeTab === "overview" && (
               <OverviewTab

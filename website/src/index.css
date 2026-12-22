@@ -86,3 +86,27 @@ body {
   border-color: #264e36;
   box-shadow: 0 0 0 2px rgba(38, 78, 54, 0.14);
 }
+
+/* Subtle warm scrollbar for fixed-height workspace panes */
+.folio-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #c8bfa8 transparent;
+}
+
+.folio-scroll::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.folio-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.folio-scroll::-webkit-scrollbar-thumb {
+  background: #c8bfa8;
+  border-radius: 4px;
+}
+
+.folio-scroll::-webkit-scrollbar-thumb:hover {
+  background: #a99f88;
+}

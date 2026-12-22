@@ -57,7 +57,7 @@ export function WorkbooksTab({
         if (active) setPreview(data);
       })
       .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : "Failed to load folio.");
+        if (active) setError(err instanceof Error ? err.message : "Failed to load workbook.");
       })
       .finally(() => {
         if (active) setLoadingPreview(false);
@@ -94,7 +94,7 @@ export function WorkbooksTab({
   }
 
   async function handleDelete(id: string) {
-    if (!confirm("Permanently delete this saved Excel folio?")) return;
+    if (!confirm("Permanently delete this saved Excel workbook?")) return;
     try {
       await webApi.deleteWorkbook(id);
       if (selectedId === id) onSelect(null);
@@ -112,7 +112,7 @@ export function WorkbooksTab({
     }
   }
 
-  // Pressed Dataset Spreadsheet Viewer
+  // Spreadsheet Viewer
   if (selectedId) {
     return (
       <div className="space-y-5">
@@ -121,7 +121,7 @@ export function WorkbooksTab({
           onClick={() => onSelect(null)}
           className="inline-flex items-center gap-1.5 font-mono-atlas text-xs uppercase tracking-wider text-[#4A4E47] hover:text-[#1F2421]"
         >
-          <ArrowLeft className="w-3.5 h-3.5" /> Return to My Folios
+          <ArrowLeft className="w-3.5 h-3.5" /> Back to My Workbooks
         </button>
 
         {error && (
@@ -131,22 +131,20 @@ export function WorkbooksTab({
         )}
 
         {loadingPreview || !preview ? (
-          <div className="folio-card p-10 text-center font-folio italic text-sm text-[#6E685C]">
-            Unfolding Excel folio...
+          <div className="folio-card p-10 text-center text-sm text-[#6E685C]">
+            Loading Excel workbook...
           </div>
         ) : (
           <div className="space-y-5">
             <div className="border-b-2 border-[#1F2421] pb-4 flex flex-wrap items-end justify-between gap-4">
               <div>
-                <div className="font-mono-atlas text-xs uppercase tracking-[0.18em] text-[#B56E2B]">
-                  Pressed Dataset · {preview.workbook.domains.join(" · ")}
-                </div>
-                <h1 className="font-folio text-3xl font-bold text-[#1F2421] mt-1">
+                <h1 className="font-folio text-3xl font-bold text-[#1F2421]">
                   {preview.workbook.name}
                 </h1>
                 <p className="font-mono-atlas text-xs text-[#6E685C] mt-1">
                   {preview.workbook.filename} · {preview.records.length} rows ·{" "}
-                  {formatBytes(preview.workbook.file_size_bytes)}
+                  {formatBytes(preview.workbook.file_size_bytes)} · Sources:{" "}
+                  {preview.workbook.domains.join(", ")}
                 </p>
               </div>
               <div className="flex items-center gap-2 font-mono-atlas text-xs">
@@ -155,7 +153,7 @@ export function WorkbooksTab({
                   onClick={() => void handleDownload(preview.workbook, "csv")}
                   className="atlas-outline-btn px-3 py-2"
                 >
-                  EXPORT CSV
+                  CSV
                 </button>
                 <button
                   type="button"
@@ -174,9 +172,8 @@ export function WorkbooksTab({
               </div>
             </div>
 
-            {/* Archival Spreadsheet Table */}
             <div className="border border-[#1F2421] bg-[#FFFDF8] overflow-hidden">
-              <div className="overflow-x-auto max-h-[65vh]">
+              <div className="overflow-x-auto max-h-[60vh] folio-scroll">
                 <table className="w-full text-xs font-mono-atlas border-collapse">
                   <thead className="bg-[#1F2421] text-[#FFFDF8] sticky top-0">
                     <tr>
@@ -240,17 +237,15 @@ export function WorkbooksTab({
     );
   }
 
-  // Saved Excel Folios Grid
+  // Workbooks List View
   return (
     <div className="space-y-6">
       <div className="border-b-2 border-[#1F2421] pb-4 flex flex-wrap items-end justify-between gap-4">
         <div>
-          <div className="font-mono-atlas text-xs uppercase tracking-[0.18em] text-[#B56E2B]">
-            Chapter II · Pressed Excel Archive
-          </div>
-          <h1 className="font-folio text-3xl font-bold text-[#1F2421] mt-1">
-            My Excel Folios
-          </h1>
+          <h1 className="font-folio text-3xl font-bold text-[#1F2421]">My Workbooks</h1>
+          <p className="text-sm text-[#4A4E47] mt-1">
+            Preview, re-download, or continue researching inside any saved Excel file.
+          </p>
         </div>
 
         <div className="relative w-full sm:w-72">
@@ -259,7 +254,7 @@ export function WorkbooksTab({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter folios or domains..."
+            placeholder="Search workbooks or domains..."
             className="atlas-input w-full pl-9 pr-3 py-2 text-xs font-mono-atlas"
           />
         </div>
@@ -275,16 +270,16 @@ export function WorkbooksTab({
         <div className="folio-inset p-10 text-center space-y-2">
           <FileSpreadsheet className="w-9 h-9 text-[#9C9484] mx-auto" />
           <div className="font-folio text-lg font-bold text-[#1F2421]">
-            No saved folios found
+            No saved workbooks yet
           </div>
           <p className="text-xs text-[#6E685C] max-w-md mx-auto leading-relaxed">
-            Run a research expedition in the Chrome Side Panel and tick{" "}
-            <strong>“Also save Excel workbook to my account”</strong> to archive it here
-            and continue appending rows across other websites later.
+            Run a research task in the Chrome Side Panel and check{" "}
+            <strong>“Also save Excel workbook to my account”</strong> to manage it here or
+            append records from other websites later.
           </p>
         </div>
       ) : (
-        <div className="grid md:grid-cols-2 gap-5">
+        <div className="grid md:grid-cols-2 gap-5 items-stretch">
           {filtered.map((wb) => (
             <div
               key={wb.id}
@@ -332,7 +327,7 @@ export function WorkbooksTab({
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
-                      title="Rename folio"
+                      title="Rename workbook"
                       onClick={() => {
                         setRenamingId(wb.id);
                         setRenameValue(wb.name);
@@ -343,7 +338,7 @@ export function WorkbooksTab({
                     </button>
                     <button
                       type="button"
-                      title="Delete folio"
+                      title="Delete workbook"
                       onClick={() => void handleDelete(wb.id)}
                       className="p-1.5 text-[#6E685C] hover:text-[#9E3329]"
                     >
@@ -352,9 +347,7 @@ export function WorkbooksTab({
                   </div>
                 </div>
 
-                <p className="font-folio italic text-xs text-[#4A4E47] line-clamp-2">
-                  {wb.objective}
-                </p>
+                <p className="text-xs text-[#4A4E47] line-clamp-2">{wb.objective}</p>
 
                 <div className="flex flex-wrap gap-1.5 pt-1 font-mono-atlas text-[11px]">
                   <span className="bg-[#264E36]/12 text-[#264E36] border border-[#264E36]/25 px-2 py-0.5 font-semibold">
