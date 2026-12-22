@@ -4,14 +4,13 @@ import type {
   ColumnSchema,
   ColumnType,
   DatasetSchema,
-  TaskLimits,
   TaskSessionState,
 } from "../../shared/types";
 
 interface PlanPreviewProps {
   task: TaskSessionState;
   busy: boolean;
-  onApproveAndStart: (schema: DatasetSchema, limits: TaskLimits) => Promise<void>;
+  onApproveAndStart: (schema: DatasetSchema) => Promise<void>;
   onBack: () => void;
 }
 
@@ -41,10 +40,6 @@ export function PlanPreview({
   onBack,
 }: PlanPreviewProps) {
   const [columns, setColumns] = useState<ColumnSchema[]>(task.schema_def.columns);
-  const [maxPages, setMaxPages] = useState(task.limits.max_pages);
-  const [maxMinutes, setMaxMinutes] = useState(
-    Math.max(1, Math.round(task.limits.max_duration_seconds / 60))
-  );
   const [newColLabel, setNewColLabel] = useState("");
   const [newColType, setNewColType] = useState<ColumnType>("text");
 
@@ -88,12 +83,7 @@ export function PlanPreview({
       ...task.schema_def,
       columns,
     };
-    const updatedLimits: TaskLimits = {
-      ...task.limits,
-      max_pages: Math.max(1, Math.min(100, maxPages)),
-      max_duration_seconds: Math.max(30, maxMinutes * 60),
-    };
-    await onApproveAndStart(updatedSchema, updatedLimits);
+    await onApproveAndStart(updatedSchema);
   }
 
   return (
@@ -230,36 +220,6 @@ export function PlanPreview({
           >
             <Plus className="w-3 h-3" /> Add
           </button>
-        </div>
-      </div>
-
-      {/* Browsing Limits */}
-      <div className="ext-card p-3 grid grid-cols-2 gap-3">
-        <div>
-          <label className="block font-mono-atlas text-[10px] uppercase text-[#6E685C] mb-1">
-            Max Pages (1–100)
-          </label>
-          <input
-            type="number"
-            min={1}
-            max={100}
-            value={maxPages}
-            onChange={(e) => setMaxPages(Number(e.target.value) || 25)}
-            className="ext-input w-full px-2 py-1 text-xs font-mono-atlas"
-          />
-        </div>
-        <div>
-          <label className="block font-mono-atlas text-[10px] uppercase text-[#6E685C] mb-1">
-            Max Time (minutes)
-          </label>
-          <input
-            type="number"
-            min={1}
-            max={60}
-            value={maxMinutes}
-            onChange={(e) => setMaxMinutes(Number(e.target.value) || 5)}
-            className="ext-input w-full px-2 py-1 text-xs font-mono-atlas"
-          />
         </div>
       </div>
 

@@ -138,13 +138,39 @@ async function runResearchLoop(
 
       let failedUrl: string | undefined;
       let pageError: string | undefined;
+      let fastSnapshot: PageSnapshot | undefined;
 
       try {
         if (currentAction.action_type === "navigate" && currentAction.target_url) {
           failedUrl = currentAction.target_url;
-          const loadPromise = waitForTabComplete(tabId);
-          await chrome.tabs.update(tabId, { url: currentAction.target_url });
-          await loadPromise;
+
+          // Ultra-fast same-origin HTML fetch first (~30-80ms); falls back automatically
+          // to full browser-tab navigation if the page is a client-rendered JS SPA.
+          let usedFastFetch = false;
+          try {
+            await ensureContentScript(tabId);
+            const fastRes = (await chrome.tabs.sendMessage(tabId, {
+              type: "CONTENT_FAST_FETCH",
+              url: currentAction.target_url,
+            } satisfies ExtensionMessage)) as {
+              ok: boolean;
+              snapshot?: PageSnapshot;
+              needsTabFallback?: boolean;
+            };
+            if (fastRes?.ok && fastRes.snapshot) {
+              fastSnapshot = fastRes.snapshot;
+              usedFastFetch = true;
+            }
+          } catch {
+            usedFastFetch = false;
+          }
+
+          if (!usedFastFetch) {
+            const loadPromise = waitForTabComplete(tabId);
+            await chrome.tabs.update(tabId, { url: currentAction.target_url });
+            await loadPromise;
+            await sleep(200);
+          }
         } else if (
           currentAction.action_type === "search" ||
           currentAction.action_type === "click" ||
@@ -178,15 +204,12 @@ async function runResearchLoop(
           } else {
             await loadPromise;
           }
+          await sleep(200);
         }
       } catch (navErr) {
         pageError = navErr instanceof Error ? navErr.message : "Navigation error.";
       }
 
-      if (handle.cancelled) break;
-
-      // Polite pause so dynamic pages finish rendering and site rate limits are respected
-      await sleep(1100);
       if (handle.cancelled) break;
 
       let stepRes;
@@ -195,6 +218,8 @@ async function runResearchLoop(
           page_error: pageError,
           failed_url: failedUrl,
         });
+      } else if (fastSnapshot) {
+        stepRes = await api.submitStep(taskId, { page: fastSnapshot });
       } else {
         try {
           const snapshot = await captureTabSnapshot(tabId);
@@ -226,9 +251,10 @@ async function runResearchLoop(
         break;
       }
 
-      // Respect configured polite delay between navigations
-      const delay = Math.max(350, Math.min(updatedTask.limits.polite_delay_ms, 5000));
-      await sleep(delay);
+      const delay = updatedTask.limits.polite_delay_ms ?? 0;
+      if (delay > 0) {
+        await sleep(Math.min(delay, 5000));
+      }
     }
   } catch (err) {
     broadcastMessage({

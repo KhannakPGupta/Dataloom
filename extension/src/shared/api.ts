@@ -130,7 +130,6 @@ export const api = {
   planResearch: (
     objective: string,
     initialPage: PageSnapshot,
-    limits: TaskLimits,
     continueWorkbookId?: string | null
   ) =>
     apiFetch<TaskSessionState>("/api/v1/research/plan", {
@@ -138,15 +137,16 @@ export const api = {
       body: JSON.stringify({
         objective,
         initial_page: initialPage,
-        limits,
         continue_workbook_id: continueWorkbookId || null,
       }),
     }),
 
-  updateConfig: (taskId: string, schemaDef: DatasetSchema, limits: TaskLimits) =>
+  updateConfig: (taskId: string, schemaDef: DatasetSchema, limits?: TaskLimits) =>
     apiFetch<TaskSessionState>(`/api/v1/research/${taskId}/config`, {
       method: "PATCH",
-      body: JSON.stringify({ schema_def: schemaDef, limits }),
+      body: JSON.stringify(
+        limits ? { schema_def: schemaDef, limits } : { schema_def: schemaDef }
+      ),
     }),
 
   startTask: (taskId: string) =>
@@ -234,3 +234,4 @@ export const api = {
     };
   },
 };
+

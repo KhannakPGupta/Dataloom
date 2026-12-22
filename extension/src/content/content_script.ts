@@ -1,9 +1,9 @@
 /**
  * General-purpose Content Script for Dataloom.
  *
- * Captures a compact, sanitized DOM snapshot (zero scripts, zero passwords,
- * zero hardcoded site selectors) and executes safe read/search/navigation actions
- * on the user's active tab.
+ * Captures complete, sanitized DOM snapshots (including JSON-LD structured data,
+ * full specification tables, definition lists, and readable main content) and
+ * supports ultra-fast same-origin HTML fetching with automatic SPA fallback.
  */
 
 import type {
@@ -19,7 +19,8 @@ const HANDLE_ATTR = "data-dataloom-id";
 const MUTATING_KEYWORDS =
   /\b(buy now|checkout|place order|purchase|pay now|add to cart|delete account|remove all|confirm payment)\b/i;
 
-function isVisible(el: Element): boolean {
+function isVisibleInLiveDoc(el: Element, isLiveDoc: boolean): boolean {
+  if (!isLiveDoc) return true;
   const htmlEl = el as HTMLElement;
   if (!htmlEl || htmlEl.hidden) return false;
   const style = window.getComputedStyle(htmlEl);
@@ -34,9 +35,9 @@ function isVisible(el: Element): boolean {
   return rect.width > 0 && rect.height > 0;
 }
 
-function classifySection(el: Element): InteractiveElement["section"] {
+function classifySection(el: Element, doc: Document): InteractiveElement["section"] {
   let curr: Element | null = el;
-  while (curr && curr !== document.body) {
+  while (curr && curr !== doc.body) {
     const tag = curr.tagName.toLowerCase();
     const role = (curr.getAttribute("role") || "").toLowerCase();
     const cls = `${curr.id || ""} ${curr.className || ""}`.toLowerCase();
@@ -57,12 +58,13 @@ function classifySection(el: Element): InteractiveElement["section"] {
   return "main";
 }
 
-function detectBlocker(): BlockerType {
-  const bodyText = (document.body?.innerText || "").slice(0, 4000).toLowerCase();
+function detectBlocker(doc: Document, isLiveDoc: boolean): BlockerType {
+  const bodyText = ((isLiveDoc ? doc.body?.innerText : doc.body?.textContent) || "")
+    .slice(0, 4000)
+    .toLowerCase();
 
-  // Detect CAPTCHA / anti-bot gates (never attempt bypass)
   const hasCaptchaFrame = Boolean(
-    document.querySelector(
+    doc.querySelector(
       'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare"], .g-recaptcha, .h-captcha, .cf-turnstile'
     )
   );
@@ -79,10 +81,9 @@ function detectBlocker(): BlockerType {
     return "rate_limit";
   }
 
-  // Detect blocking login walls (password input present while main readable text is very short)
   const visiblePassword = Array.from(
-    document.querySelectorAll('input[type="password"]')
-  ).some(isVisible);
+    doc.querySelectorAll('input[type="password"]')
+  ).some((el) => isVisibleInLiveDoc(el, isLiveDoc));
   if (visiblePassword && bodyText.length < 900) {
     return "login_wall";
   }
@@ -98,50 +99,162 @@ function detectBlocker(): BlockerType {
   return "none";
 }
 
-function extractStructuredBlocks(): Record<string, string>[] {
+function extractJsonLdBlocks(doc: Document): Record<string, string>[] {
   const blocks: Record<string, string>[] = [];
   const seen = new Set<string>();
 
-  // 1. Definition lists (<dl><dt>Label</dt><dd>Value</dd></dl>)
-  document.querySelectorAll("dl").forEach((dl) => {
-    if (!isVisible(dl) || classifySection(dl) === "sidebar") return;
-    const dts = dl.querySelectorAll("dt");
-    dts.forEach((dt) => {
-      const dd = dt.nextElementSibling;
-      if (dd && dd.tagName.toLowerCase() === "dd") {
-        const k = dt.textContent?.replace(/\s+/g, " ").trim() || "";
-        const v = dd.textContent?.replace(/\s+/g, " ").trim() || "";
-        if (k && v && k.length <= 60 && !seen.has(k.toLowerCase())) {
-          seen.add(k.toLowerCase());
-          blocks.push({ [k]: v.slice(0, 300) });
+  const pushKv = (key: string, val: unknown) => {
+    if (val === null || val === undefined) return;
+    let strVal = "";
+    if (Array.isArray(val)) {
+      strVal = val
+        .map((item) => {
+          if (typeof item === "string" || typeof item === "number") return String(item);
+          if (item && typeof item === "object" && "text" in item) {
+            return String((item as Record<string, unknown>).text || "");
+          }
+          if (item && typeof item === "object" && "name" in item) {
+            return String((item as Record<string, unknown>).name || "");
+          }
+          return "";
+        })
+        .filter(Boolean)
+        .join("\n");
+    } else if (typeof val === "object") {
+      const obj = val as Record<string, unknown>;
+      if ("price" in obj) {
+        const cur = obj.priceCurrency ? `${obj.priceCurrency} ` : "";
+        strVal = `${cur}${obj.price}`;
+      } else if ("name" in obj) {
+        strVal = String(obj.name);
+      } else if ("value" in obj) {
+        const unit = obj.unitText ? ` ${obj.unitText}` : "";
+        strVal = `${obj.value}${unit}`;
+      }
+    } else {
+      strVal = String(val);
+    }
+
+    const cleanKey = key.replace(/([a-z])([A-Z])/g, "$1 $2").trim();
+    const cleanVal = strVal.trim();
+    if (cleanKey && cleanVal && !seen.has(cleanKey.toLowerCase())) {
+      seen.add(cleanKey.toLowerCase());
+      blocks.push({ [cleanKey]: cleanVal.slice(0, 1500) });
+    }
+  };
+
+  doc.querySelectorAll('script[type="application/ld+json"]').forEach((script) => {
+    try {
+      const parsed = JSON.parse(script.textContent || "");
+      const items = Array.isArray(parsed)
+        ? parsed
+        : parsed?.["@graph"] && Array.isArray(parsed["@graph"])
+        ? parsed["@graph"]
+        : [parsed];
+
+      for (const item of items) {
+        if (!item || typeof item !== "object") continue;
+        const rec = item as Record<string, unknown>;
+        for (const [k, v] of Object.entries(rec)) {
+          if (k.startsWith("@") || k === "image" || k === "logo" || k === "publisher") {
+            continue;
+          }
+          if (k === "additionalProperty" && Array.isArray(v)) {
+            for (const prop of v) {
+              if (prop && typeof prop === "object") {
+                const p = prop as Record<string, unknown>;
+                if (p.name && p.value !== undefined) {
+                  pushKv(String(p.name), p.value);
+                }
+              }
+            }
+          } else if (k === "offers") {
+            pushKv("Price", v);
+          } else if (k === "sku" || k === "mpn" || k === "productID") {
+            pushKv("Product Code", v);
+          } else if (k === "recipeIngredient") {
+            pushKv("Ingredients", v);
+          } else if (k === "recipeInstructions") {
+            pushKv("Instructions", v);
+          } else if (k === "cookTime" || k === "totalTime") {
+            pushKv("Cooking Time", v);
+          } else if (k === "recipeYield") {
+            pushKv("Servings", v);
+          } else {
+            pushKv(k, v);
+          }
         }
       }
-    });
-  });
-
-  // 2. Two-column specification tables
-  document.querySelectorAll("table tr").forEach((tr) => {
-    if (blocks.length >= 60 || !isVisible(tr) || classifySection(tr) === "sidebar") return;
-    const cells = tr.querySelectorAll("th, td");
-    if (cells.length === 2) {
-      const k = cells[0].textContent?.replace(/\s+/g, " ").trim() || "";
-      const v = cells[1].textContent?.replace(/\s+/g, " ").trim() || "";
-      if (k && v && k.length <= 60 && !seen.has(k.toLowerCase())) {
-        seen.add(k.toLowerCase());
-        blocks.push({ [k]: v.slice(0, 300) });
-      }
+    } catch {
+      // ignore invalid JSON-LD blocks
     }
   });
 
   return blocks;
 }
 
-function extractMainText(): string {
-  const root =
-    document.querySelector("main, article, [role='main']") || document.body;
+function extractStructuredBlocks(
+  doc: Document,
+  isLiveDoc: boolean
+): Record<string, string>[] {
+  const blocks: Record<string, string>[] = [];
+  const seen = new Set<string>();
+
+  const addPair = (k: string, v: string) => {
+    const ck = k.replace(/\s+/g, " ").trim();
+    const cv = v.replace(/\s+/g, " ").trim();
+    if (ck && cv && ck.length <= 80 && !seen.has(ck.toLowerCase())) {
+      seen.add(ck.toLowerCase());
+      blocks.push({ [ck]: cv.slice(0, 1200) });
+    }
+  };
+
+  // 1. Definition lists (<dl><dt>Label</dt><dd>Value</dd></dl>)
+  doc.querySelectorAll("dl").forEach((dl) => {
+    if (!isVisibleInLiveDoc(dl, isLiveDoc) || classifySection(dl, doc) === "sidebar") return;
+    dl.querySelectorAll("dt").forEach((dt) => {
+      const dd = dt.nextElementSibling;
+      if (dd && dd.tagName.toLowerCase() === "dd") {
+        addPair(dt.textContent || "", dd.textContent || "");
+      }
+    });
+  });
+
+  // 2. Specification tables (2-column and multi-column key/value rows)
+  doc.querySelectorAll("table tr").forEach((tr) => {
+    if (
+      blocks.length >= 200 ||
+      !isVisibleInLiveDoc(tr, isLiveDoc) ||
+      classifySection(tr, doc) === "sidebar"
+    ) {
+      return;
+    }
+    const cells = tr.querySelectorAll("th, td");
+    if (cells.length >= 2) {
+      const keyText = cells[0].textContent || "";
+      const valText = Array.from(cells)
+        .slice(1)
+        .map((c) => (c.textContent || "").replace(/\s+/g, " ").trim())
+        .filter(Boolean)
+        .join(" | ");
+      addPair(keyText, valText);
+    }
+  });
+
+  // 3. JSON-LD structured product/recipe/event metadata (fills any missing specs!)
+  for (const item of extractJsonLdBlocks(doc)) {
+    for (const [k, v] of Object.entries(item)) {
+      addPair(k, v);
+    }
+  }
+
+  return blocks;
+}
+
+function extractMainText(doc: Document, isLiveDoc: boolean): string {
+  const root = doc.querySelector("main, article, [role='main']") || doc.body;
   if (!root) return "";
 
-  // Clone and strip non-content / sensitive nodes so we minimize payload cleanly
   const clone = root.cloneNode(true) as HTMLElement;
   clone
     .querySelectorAll(
@@ -149,31 +262,57 @@ function extractMainText(): string {
     )
     .forEach((node) => node.remove());
 
-  const rawText = (clone.innerText || clone.textContent || "")
+  // Preserve line breaks between block elements even in offscreen DOMParser documents
+  if (!isLiveDoc) {
+    clone
+      .querySelectorAll("h1, h2, h3, h4, p, li, tr, dt, dd, br, div, section")
+      .forEach((el) => {
+        el.insertAdjacentText("beforebegin", "\n");
+      });
+  }
+
+  const rawText = ((isLiveDoc ? clone.innerText : clone.textContent) || "")
     .split("\n")
     .map((line) => line.replace(/[ \t]+/g, " ").trim())
     .filter((line) => line.length > 0)
     .join("\n");
 
-  return rawText.slice(0, 12000);
+  return rawText.slice(0, 24000);
 }
 
-function assignHandle(el: Element, counter: { n: number }): string {
-  const existing = el.getAttribute(HANDLE_ATTR);
-  if (existing) return existing;
+function assignHandle(el: Element, counter: { n: number }, isLiveDoc: boolean): string {
+  if (isLiveDoc) {
+    const existing = el.getAttribute(HANDLE_ATTR);
+    if (existing) return existing;
+  }
   counter.n += 1;
   const handle = `dl-${counter.n}`;
-  el.setAttribute(HANDLE_ATTR, handle);
+  if (isLiveDoc) {
+    el.setAttribute(HANDLE_ATTR, handle);
+  }
   return handle;
 }
 
-function capturePageSnapshot(): PageSnapshot {
+function resolveHref(rawHref: string, baseUrl: string): string | null {
+  try {
+    const resolved = new URL(rawHref, baseUrl).toString();
+    return /^https?:\/\//i.test(resolved) ? resolved : null;
+  } catch {
+    return null;
+  }
+}
+
+function buildSnapshotFromDocument(
+  doc: Document,
+  pageUrl: string,
+  isLiveDoc: boolean
+): PageSnapshot {
   const counter = { n: 0 };
-  const url = window.location.href;
-  const domain = window.location.hostname.replace(/^www\./i, "").toLowerCase();
-  const title = document.title || "";
+  const parsedUrl = new URL(pageUrl);
+  const domain = parsedUrl.hostname.replace(/^www\./i, "").toLowerCase();
+  const title = (doc.title || "").trim();
   const metaDesc =
-    document
+    doc
       .querySelector('meta[name="description"]')
       ?.getAttribute("content")
       ?.trim() || "";
@@ -183,13 +322,13 @@ function capturePageSnapshot(): PageSnapshot {
   const candidateLinks: InteractiveElement[] = [];
   const paginationControls: InteractiveElement[] = [];
 
-  // 1. Visible search inputs (strictly skip password/hidden inputs)
-  document
+  // 1. Search inputs (strictly skip password/hidden inputs)
+  doc
     .querySelectorAll(
       'input[type="search"], input[type="text"], input:not([type]), textarea'
     )
     .forEach((el) => {
-      if (searchInputs.length >= 6 || !isVisible(el)) return;
+      if (searchInputs.length >= 6 || !isVisibleInLiveDoc(el, isLiveDoc)) return;
       const input = el as HTMLInputElement;
       const hint = `${input.type} ${input.name} ${input.id} ${input.placeholder} ${
         input.getAttribute("aria-label") || ""
@@ -199,45 +338,47 @@ function capturePageSnapshot(): PageSnapshot {
         /\b(search|find|query|keyword|lookup|filter)\b/.test(hint)
       ) {
         searchInputs.push({
-          handle: assignHandle(el, counter),
+          handle: assignHandle(el, counter, isLiveDoc),
           tag: "input",
           role: input.getAttribute("role") || "searchbox",
           text: "",
           input_type: input.type || "text",
           placeholder: input.placeholder || null,
           aria_label: input.getAttribute("aria-label") || null,
-          section: classifySection(el),
+          section: classifySection(el, doc),
           snippet: "",
         });
       }
     });
 
-  // 2. Visible links categorized into nav, pagination, and main content candidates
+  // 2. Links categorized into nav, pagination, and content candidates
   const seenHrefs = new Set<string>();
-  document.querySelectorAll("a[href]").forEach((el) => {
-    if (!isVisible(el)) return;
-    const anchor = el as HTMLAnchorElement;
-    const href = anchor.href;
-    if (!href || !/^https?:\/\//i.test(href)) return;
+  doc.querySelectorAll("a[href]").forEach((el) => {
+    if (!isVisibleInLiveDoc(el, isLiveDoc)) return;
+    const rawHref = el.getAttribute("href") || "";
+    const href = resolveHref(rawHref, pageUrl);
+    if (!href) return;
 
-    const text = (anchor.innerText || anchor.textContent || "")
+    const text = (
+      (isLiveDoc ? (el as HTMLElement).innerText : el.textContent) || ""
+    )
       .replace(/\s+/g, " ")
       .trim();
-    const aria = anchor.getAttribute("aria-label") || "";
+    const aria = el.getAttribute("aria-label") || "";
     const combinedLabel = `${text} ${aria}`.trim();
-    if (!combinedLabel && !anchor.querySelector("img[alt]")) return;
+    if (!combinedLabel && !el.querySelector("img[alt]")) return;
 
-    const section = classifySection(anchor);
+    const section = classifySection(el, doc);
+    const rel = (el.getAttribute("rel") || "").toLowerCase();
 
-    // Pagination check
     const isPagination =
-      anchor.rel === "next" ||
+      rel === "next" ||
       /^(next|next page|more results|load more|›|»|page \d+)$/i.test(combinedLabel) ||
-      Boolean(anchor.closest('[aria-label*="pagination" i], .pagination, .pager'));
+      Boolean(el.closest('[aria-label*="pagination" i], .pagination, .pager'));
 
-    if (isPagination && paginationControls.length < 8) {
+    if (isPagination && paginationControls.length < 12) {
       paginationControls.push({
-        handle: assignHandle(anchor, counter),
+        handle: assignHandle(el, counter, isLiveDoc),
         tag: "a",
         role: "pagination",
         text: combinedLabel.slice(0, 60),
@@ -252,9 +393,9 @@ function capturePageSnapshot(): PageSnapshot {
     if (seenHrefs.has(href)) return;
     seenHrefs.add(href);
 
-    if ((section === "nav" || section === "header") && navigationLinks.length < 25) {
+    if ((section === "nav" || section === "header") && navigationLinks.length < 30) {
       navigationLinks.push({
-        handle: assignHandle(anchor, counter),
+        handle: assignHandle(el, counter, isLiveDoc),
         tag: "a",
         role: "navigation",
         text: combinedLabel.slice(0, 100),
@@ -265,19 +406,18 @@ function capturePageSnapshot(): PageSnapshot {
       return;
     }
 
-    if (candidateLinks.length < 60 && combinedLabel.length >= 3) {
-      // Grab surrounding card text (capped) so listing prices & summaries can be merged later
-      const card = anchor.closest("article, li, .card, .product, .item, tr, div");
+    if (candidateLinks.length < 150 && combinedLabel.length >= 2) {
+      const card = el.closest("article, li, .card, .product, .item, tr, div");
       const cardSnippet = (card?.textContent || "")
         .replace(/\s+/g, " ")
         .trim()
-        .slice(0, 220);
+        .slice(0, 280);
 
       candidateLinks.push({
-        handle: assignHandle(anchor, counter),
+        handle: assignHandle(el, counter, isLiveDoc),
         tag: "a",
         role: "link",
-        text: combinedLabel.slice(0, 140),
+        text: combinedLabel.slice(0, 160),
         href,
         section,
         snippet: cardSnippet,
@@ -285,28 +425,28 @@ function capturePageSnapshot(): PageSnapshot {
     }
   });
 
-  const mainText = extractMainText();
-  const structuredBlocks = extractStructuredBlocks();
-  const pathLower = window.location.pathname.toLowerCase();
-  const hasQueryParam = /[?&](q|query|search|s|keyword)=/i.test(window.location.search);
+  const mainText = extractMainText(doc, isLiveDoc);
+  const structuredBlocks = extractStructuredBlocks(doc, isLiveDoc);
+  const pathLower = parsedUrl.pathname.toLowerCase();
+  const hasQueryParam = /[?&](q|query|search|s|keyword)=/i.test(parsedUrl.search);
 
   let pageHint: PageKind = "unknown";
-  if (hasQueryParam) {
-    pageHint = "search";
-  } else if (pathLower === "/" || pathLower === "" || pathLower === "/home") {
+  if (hasQueryParam || /search/i.test(pathLower)) {
+    pageHint = "listing";
+  } else if (pathLower === "/" || pathLower === "" || pathLower.endsWith("/index.html")) {
     pageHint = candidateLinks.length >= 6 ? "listing" : "home";
   } else if (paginationControls.length > 0 || candidateLinks.length >= 8) {
     pageHint = "listing";
-  } else if (mainText.length >= 250 || structuredBlocks.length >= 2) {
+  } else if (mainText.length >= 120 || structuredBlocks.length >= 2) {
     pageHint = "detail";
   }
 
   const hasInfiniteScroll = Boolean(
-    document.querySelector('[data-infinite-scroll], .infinite-scroll, [aria-busy="true"]')
+    doc.querySelector('[data-infinite-scroll], .infinite-scroll, [aria-busy="true"]')
   );
 
   return {
-    url,
+    url: pageUrl,
     domain,
     title,
     meta_description: metaDesc,
@@ -318,8 +458,87 @@ function capturePageSnapshot(): PageSnapshot {
     main_text: mainText,
     structured_blocks: structuredBlocks,
     has_infinite_scroll: hasInfiniteScroll,
-    detected_blocker: detectBlocker(),
+    detected_blocker: detectBlocker(doc, isLiveDoc),
   };
+}
+
+function capturePageSnapshot(): PageSnapshot {
+  return buildSnapshotFromDocument(document, window.location.href, true);
+}
+
+/**
+ * Ultra-fast same-origin page fetch (~30-80ms vs ~2500ms full tab load).
+ * Returns `needsTabFallback: true` if the page looks like an empty JS SPA shell
+ * so the service worker automatically opens it in the active tab instead.
+ */
+async function fastFetchSnapshot(
+  targetUrl: string
+): Promise<{
+  ok: boolean;
+  snapshot?: PageSnapshot;
+  needsTabFallback?: boolean;
+  error?: string;
+}> {
+  try {
+    const targetOrigin = new URL(targetUrl).origin;
+    if (targetOrigin !== window.location.origin) {
+      return { ok: false, needsTabFallback: true };
+    }
+
+    const resp = await fetch(targetUrl, {
+      credentials: "include",
+      redirect: "follow",
+    });
+    if (resp.status === 429) {
+      return {
+        ok: true,
+        snapshot: {
+          url: targetUrl,
+          domain: new URL(targetUrl).hostname.replace(/^www\./i, "").toLowerCase(),
+          title: "Rate Limited",
+          meta_description: "",
+          page_hint: "unknown",
+          search_inputs: [],
+          navigation_links: [],
+          candidate_links: [],
+          pagination_controls: [],
+          main_text: "",
+          structured_blocks: [],
+          has_infinite_scroll: false,
+          detected_blocker: "rate_limit",
+        },
+      };
+    }
+    if (!resp.ok) {
+      return { ok: false, needsTabFallback: true, error: `HTTP ${resp.status}` };
+    }
+
+    const contentType = (resp.headers.get("content-type") || "").toLowerCase();
+    if (!contentType.includes("text/html")) {
+      return { ok: false, needsTabFallback: true };
+    }
+
+    const html = await resp.text();
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(html, "text/html");
+    const finalUrl = resp.url || targetUrl;
+    const snapshot = buildSnapshotFromDocument(doc, finalUrl, false);
+
+    // If HTML is a thin client-rendered JS SPA shell, fall back to real active-tab load
+    const hasRichContent =
+      snapshot.main_text.length >= 120 ||
+      snapshot.structured_blocks.length >= 2 ||
+      snapshot.candidate_links.length >= 2 ||
+      snapshot.detected_blocker !== "none";
+
+    if (!hasRichContent) {
+      return { ok: false, needsTabFallback: true };
+    }
+
+    return { ok: true, snapshot };
+  } catch {
+    return { ok: false, needsTabFallback: true };
+  }
 }
 
 function executeActionInPage(action: NextAction): {
@@ -351,7 +570,6 @@ function executeActionInPage(action: NextAction): {
     }
 
     input.focus();
-    // Use native value setter so React/Vue controlled inputs update cleanly
     const nativeSetter = Object.getOwnPropertyDescriptor(
       window.HTMLInputElement.prototype,
       "value"
@@ -374,7 +592,6 @@ function executeActionInPage(action: NextAction): {
       return { ok: true, navigated: true };
     }
 
-    // Fallback: dispatch Enter key press
     input.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true })
     );
@@ -408,7 +625,6 @@ function executeActionInPage(action: NextAction): {
   return { ok: true };
 }
 
-// Guard against duplicate listener registration on re-injection
 const GLOBAL_FLAG = "__DATALOOM_CONTENT_READY__";
 if (!(window as unknown as Record<string, boolean>)[GLOBAL_FLAG]) {
   (window as unknown as Record<string, boolean>)[GLOBAL_FLAG] = true;
@@ -423,6 +639,11 @@ if (!(window as unknown as Record<string, boolean>)[GLOBAL_FLAG]) {
           error: err instanceof Error ? err.message : "Failed to capture page snapshot.",
         });
       }
+      return true;
+    }
+
+    if (message.type === "CONTENT_FAST_FETCH") {
+      void fastFetchSnapshot(message.url).then(sendResponse);
       return true;
     }
 

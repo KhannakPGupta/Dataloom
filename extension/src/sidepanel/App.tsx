@@ -21,7 +21,6 @@ import type {
   HealthResponse,
   PageSnapshot,
   SavedWorkbookMeta,
-  TaskLimits,
   TaskSessionState,
   UserProfile,
 } from "../shared/types";
@@ -45,7 +44,6 @@ export function App() {
 
   const [objective, setObjective] = useState("");
   const [continueWorkbookId, setContinueWorkbookId] = useState<string>("");
-  const [maxPages, setMaxPages] = useState(25);
   const [task, setTask] = useState<TaskSessionState | null>(null);
 
   const [busy, setBusy] = useState(false);
@@ -194,7 +192,6 @@ export function App() {
       const planned = await api.planResearch(
         objective.trim(),
         capRes.snapshot,
-        { max_pages: maxPages, max_duration_seconds: 300, polite_delay_ms: 1200 },
         continueWorkbookId || null
       );
       setTask(planned);
@@ -205,12 +202,12 @@ export function App() {
     }
   }
 
-  async function handleApproveAndStart(schema: DatasetSchema, limits: TaskLimits) {
+  async function handleApproveAndStart(schema: DatasetSchema) {
     if (!task) return;
     setBusy(true);
     setError(null);
     try {
-      await api.updateConfig(task.id, schema, limits);
+      await api.updateConfig(task.id, schema);
       const started = await api.startTask(task.id);
       setTask(started.task);
 
@@ -455,25 +452,6 @@ export function App() {
                 </select>
               </div>
             )}
-
-            <div className="ext-card p-3 flex items-center justify-between">
-              <div>
-                <div className="font-mono-atlas text-[11px] font-bold uppercase text-[#1F2421]">
-                  Page Limit
-                </div>
-                <div className="text-[11px] text-[#6E685C]">
-                  Stops safely after this many pages
-                </div>
-              </div>
-              <input
-                type="number"
-                min={1}
-                max={100}
-                value={maxPages}
-                onChange={(e) => setMaxPages(Number(e.target.value) || 25)}
-                className="ext-input w-20 px-2 py-1 text-xs font-mono-atlas text-right"
-              />
-            </div>
 
             {error && (
               <div className="border border-[#9E3329]/40 bg-[#9E3329]/8 px-3 py-2 text-xs text-[#9E3329]">

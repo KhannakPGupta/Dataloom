@@ -155,9 +155,9 @@ export interface ExtractedRecord {
 }
 
 export interface TaskLimits {
-  max_pages: number;
-  max_duration_seconds: number;
-  polite_delay_ms: number;
+  max_pages?: number | null;
+  max_duration_seconds?: number | null;
+  polite_delay_ms?: number;
 }
 
 export interface TaskStats {
@@ -228,6 +228,8 @@ export type ExtensionMessage =
       saveToAccount: boolean;
     }
   | { type: "CONTENT_CAPTURE_SNAPSHOT" }
+  | { type: "CONTENT_FAST_FETCH"; url: string }
   | { type: "CONTENT_EXECUTE_ACTION"; action: NextAction }
   | { type: "TASK_STATE_UPDATED"; task: TaskSessionState; lastAction?: NextAction }
   | { type: "LOOP_ERROR"; message: string };
+
