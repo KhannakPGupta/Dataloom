@@ -1,14 +1,8 @@
 import { useState } from "react";
-import {
-  FileSpreadsheet,
-  Compass,
-  ShieldCheck,
-  Chrome,
-  Sparkles,
-  ArrowRight,
-} from "lucide-react";
+import { Chrome, ArrowRight, Compass, FileSpreadsheet, ShieldCheck } from "lucide-react";
 import { setStoredToken, webApi } from "../lib/api";
 import type { HealthResponse, UserProfile } from "../lib/types";
+import { ExpeditionMap } from "./ExpeditionMap";
 
 interface LandingAuthProps {
   health: HealthResponse | null;
@@ -42,218 +36,246 @@ export function LandingAuth({ health, onAuthenticated }: LandingAuthProps) {
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 text-white">
-      {/* Top Navbar */}
-      <header className="max-w-6xl mx-auto px-6 py-5 flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-indigo-500 flex items-center justify-center font-bold text-lg shadow-lg shadow-indigo-500/30">
-            D
+    <div className="min-h-screen p-4 sm:p-6 lg:p-8">
+      <div className="max-w-6xl mx-auto folio-frame p-6 sm:p-10 space-y-10">
+        {/* Broadsheet Atlas Masthead */}
+        <header className="border-b-2 border-[#1F2421] pb-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 font-mono-atlas text-[11px] uppercase tracking-[0.18em] text-[#6E685C]">
+            <span>FOLIO № I · AUTONOMOUS WEBSITE RESEARCH</span>
+            <span>LOCAL EXCEL (.XLSX) &amp; CHROME SIDE PANEL</span>
+            {health ? (
+              <span className="text-[#264E36] font-semibold">
+                ● BACKEND ONLINE · {health.mock_mode ? "DEV MOCK MODE" : "GEMINI LIVE"}
+              </span>
+            ) : (
+              <span className="text-[#9E3329] font-semibold">
+                ○ BACKEND OFFLINE (127.0.0.1:8000)
+              </span>
+            )}
           </div>
-          <div>
-            <div className="font-bold text-lg leading-none">Dataloom</div>
-            <div className="text-xs text-slate-400">
-              Autonomous Website Research Agent
+
+          <div className="flex flex-wrap items-baseline justify-between gap-4 pt-1">
+            <div className="flex items-baseline gap-3">
+              <h1 className="font-folio text-4xl sm:text-5xl font-bold tracking-tight text-[#1F2421]">
+                Dataloom
+              </h1>
+              <span className="font-mono-atlas text-xs uppercase tracking-widest text-[#B56E2B]">
+                Atlas Edition
+              </span>
             </div>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-3 text-xs">
-          {health ? (
-            <span
-              className={`px-3 py-1 rounded-full font-semibold border ${
-                health.mock_mode
-                  ? "bg-amber-400/10 text-amber-200 border-amber-400/30"
-                  : "bg-emerald-400/10 text-emerald-200 border-emerald-400/30"
-              }`}
-            >
-              Backend Online • {health.mock_mode ? "Dev Mock Mode" : "Gemini Live"}
-            </span>
-          ) : (
-            <span className="px-3 py-1 rounded-full bg-rose-500/10 text-rose-200 border border-rose-500/30">
-              Start Backend (`uvicorn app.main:app`)
-            </span>
-          )}
-        </div>
-      </header>
-
-      {/* Main Split Hero + Auth Card */}
-      <main className="max-w-6xl mx-auto px-6 py-12 grid lg:grid-cols-12 gap-12 items-center">
-        <div className="lg:col-span-7 space-y-7">
-          <div className="inline-flex items-center gap-2 rounded-full bg-indigo-500/15 border border-indigo-400/30 px-3.5 py-1.5 text-xs font-medium text-indigo-200">
-            <Sparkles className="w-3.5 h-3.5" />
-            The user asks. Dataloom researches. Excel is ready.
-          </div>
-
-          <h1 className="text-4xl sm:text-5xl font-extrabold tracking-tight leading-tight">
-            Turn any natural-language research goal into a{" "}
-            <span className="text-indigo-400">clean Excel workbook</span>.
-          </h1>
-
-          <p className="text-slate-300 text-base leading-relaxed max-w-2xl">
-            Dataloom is not a brittle single-page scraper. Open the Chrome Side Panel on
-            any website, describe what you want to collect, and Dataloom plans the search,
-            navigates across listings and detail pages, removes duplicates, and downloads
-            a formatted <code className="text-indigo-300">.xlsx</code> directly to your
-            computer — with optional saved workbooks you can continue later.
-          </p>
-
-          <div className="grid sm:grid-cols-3 gap-4 pt-2">
-            <FeatureCard
-              icon={<Compass className="w-5 h-5 text-indigo-400" />}
-              title="Autonomous Exploration"
-              text="Uses site search, pagination, and detail pages dynamically for any topic."
-            />
-            <FeatureCard
-              icon={<FileSpreadsheet className="w-5 h-5 text-emerald-400" />}
-              title="Polished Excel Output"
-              text="Frozen headers, auto-filters, clickable URLs, and Continue-Later workbooks."
-            />
-            <FeatureCard
-              icon={<ShieldCheck className="w-5 h-5 text-sky-400" />}
-              title="Privacy & Control"
-              text="Pause/stop anytime, page limits, never bypasses logins or CAPTCHAs."
-            />
-          </div>
-
-          <div className="rounded-xl bg-white/5 border border-white/10 p-4 flex items-start gap-3 text-xs text-slate-300">
-            <Chrome className="w-5 h-5 text-indigo-400 shrink-0 mt-0.5" />
-            <div>
-              <span className="font-semibold text-white">Chrome Side Panel Extension:</span>{" "}
-              Load <code className="text-indigo-200">extension/dist</code> via{" "}
-              <code className="text-indigo-200">chrome://extensions</code> (Developer Mode),
-              sign in with the same account you create here, and all saved workbooks,
-              history, and templates sync automatically.
-            </div>
-          </div>
-        </div>
-
-        {/* Auth Card */}
-        <div className="lg:col-span-5">
-          <div className="rounded-2xl bg-white text-slate-900 p-6 sm:p-7 shadow-2xl border border-slate-200">
-            <div className="flex gap-2 mb-6 bg-slate-100 p-1 rounded-xl">
-              <button
-                type="button"
-                onClick={() => {
-                  setMode("login");
-                  setError(null);
-                }}
-                className={`flex-1 py-2 text-sm font-semibold rounded-lg transition ${
-                  mode === "login"
-                    ? "bg-white text-slate-900 shadow-xs"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                Sign In
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode("signup");
-                  setError(null);
-                }}
-                className={`flex-1 py-2 text-sm font-semibold rounded-lg transition ${
-                  mode === "signup"
-                    ? "bg-white text-slate-900 shadow-xs"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                Create Account
-              </button>
-            </div>
-
-            <form onSubmit={handleSubmit} className="space-y-4">
-              {mode === "signup" && (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                    Display Name
-                  </label>
-                  <input
-                    type="text"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="Alex Researcher"
-                    className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-              )}
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Email Address
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@example.com"
-                  className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Password{" "}
-                  {mode === "signup" && (
-                    <span className="text-slate-400 font-normal">(min 8 characters)</span>
-                  )}
-                </label>
-                <input
-                  type="password"
-                  required
-                  minLength={mode === "signup" ? 8 : 1}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
-
-              {error && (
-                <div className="rounded-lg bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs text-rose-700">
-                  {error}
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-sm font-semibold py-3 transition shadow-sm"
-              >
-                {loading
-                  ? "Signing in..."
-                  : mode === "signup"
-                  ? "Create Free Workspace"
-                  : "Open My Workspace"}
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </form>
-
-            <p className="text-[11px] text-slate-500 text-center mt-5">
-              Your saved Excel workbooks, templates, and research history remain strictly
-              private to your account.
+            <p className="font-folio italic text-base text-[#4A4E47]">
+              “The user asks. Dataloom charts the site. Excel is ready.”
             </p>
           </div>
-        </div>
-      </main>
-    </div>
-  );
-}
+        </header>
 
-function FeatureCard({
-  icon,
-  title,
-  text,
-}: {
-  icon: React.ReactNode;
-  title: string;
-  text: string;
-}) {
-  return (
-    <div className="rounded-xl bg-white/5 border border-white/10 p-4 space-y-2">
-      {icon}
-      <div className="text-sm font-semibold text-white">{title}</div>
-      <p className="text-xs text-slate-400 leading-relaxed">{text}</p>
+        {/* Main Broadsheet Split: Editorial + Live Map (Left) & Folio Auth Desk (Right) */}
+        <section className="grid lg:grid-cols-12 gap-8 items-start">
+          <div className="lg:col-span-7 space-y-6">
+            <div className="space-y-3">
+              <div className="font-mono-atlas text-xs uppercase tracking-[0.18em] text-[#B56E2B]">
+                Chapter I · The Autonomous Field Researcher
+              </div>
+              <h2 className="font-folio text-3xl sm:text-4xl leading-[1.1] text-[#1F2421]">
+                Send an intelligent explorer across any website and press verified
+                records into <span className="italic text-[#264E36]">structured Excel.</span>
+              </h2>
+              <p className="text-sm sm:text-base text-[#4A4E47] leading-relaxed">
+                Dataloom is not a single-page scraper. Open the Chrome Side Panel on any
+                site, describe what you want in plain language, and Dataloom plans the
+                search, visits detail pages, filters out noise, deduplicates records, and
+                downloads a formatted{" "}
+                <span className="font-mono-atlas text-xs px-1.5 py-0.5 bg-[#EFE8D8] border border-[#D4CBB7]">
+                  .xlsx
+                </span>{" "}
+                directly to your computer.
+              </p>
+            </div>
+
+            {/* Interactive Copperplate Expedition Map */}
+            <ExpeditionMap />
+          </div>
+
+          {/* Right Column: Archival Sign In / Create Account Folio */}
+          <div className="lg:col-span-5 space-y-5">
+            <div className="border-2 border-[#1F2421] bg-[#FAF6EC] p-6 sm:p-7 space-y-5 shadow-[6px_6px_0px_#D4CBB7]">
+              <div className="border-b border-[#D4CBB7] pb-3 space-y-1">
+                <div className="font-mono-atlas text-[11px] uppercase tracking-widest text-[#B56E2B]">
+                  Chapter II · Researcher Access
+                </div>
+                <h3 className="font-folio text-2xl font-bold text-[#1F2421]">
+                  {mode === "login" ? "Open Your Folio Desk" : "Create Free Account"}
+                </h3>
+              </div>
+
+              <div className="grid grid-cols-2 border border-[#1F2421] bg-[#FFFDF8] p-0.5 font-mono-atlas text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode("login");
+                    setError(null);
+                  }}
+                  className={`py-2 font-semibold transition ${
+                    mode === "login"
+                      ? "bg-[#1F2421] text-[#FFFDF8]"
+                      : "text-[#4A4E47] hover:text-[#1F2421]"
+                  }`}
+                >
+                  SIGN IN
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode("signup");
+                    setError(null);
+                  }}
+                  className={`py-2 font-semibold transition ${
+                    mode === "signup"
+                      ? "bg-[#1F2421] text-[#FFFDF8]"
+                      : "text-[#4A4E47] hover:text-[#1F2421]"
+                  }`}
+                >
+                  CREATE ACCOUNT
+                </button>
+              </div>
+
+              <form onSubmit={handleSubmit} className="space-y-4">
+                {mode === "signup" && (
+                  <div>
+                    <label className="block font-mono-atlas text-[11px] uppercase tracking-wider text-[#4A4E47] mb-1.5">
+                      Display Name
+                    </label>
+                    <input
+                      type="text"
+                      value={displayName}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                      placeholder="Alex Researcher"
+                      className="atlas-input w-full px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className="block font-mono-atlas text-[11px] uppercase tracking-wider text-[#4A4E47] mb-1.5">
+                    Email Address
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    className="atlas-input w-full px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-mono-atlas text-[11px] uppercase tracking-wider text-[#4A4E47] mb-1.5">
+                    Password{" "}
+                    {mode === "signup" && (
+                      <span className="text-[#6E685C] normal-case">(min 8 chars)</span>
+                    )}
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={mode === "signup" ? 8 : 1}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="atlas-input w-full px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+
+                {error && (
+                  <div className="border border-[#9E3329]/40 bg-[#9E3329]/8 px-3.5 py-2.5 text-xs text-[#9E3329]">
+                    {error}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="atlas-btn w-full inline-flex items-center justify-center gap-2 py-3 font-mono-atlas text-xs font-semibold tracking-wider uppercase"
+                >
+                  {loading
+                    ? "VERIFYING..."
+                    : mode === "signup"
+                    ? "CREATE FREE FOLIO"
+                    : "ENTER WORKSPACE"}
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </form>
+
+              <p className="font-mono-atlas text-[11px] text-[#6E685C] leading-relaxed border-t border-[#D4CBB7] pt-3">
+                Private per-user storage. Sign in with this same account inside the Chrome
+                Side Panel to sync saved Excel workbooks &amp; templates.
+              </p>
+            </div>
+
+            {/* Chrome Side Panel Field Note */}
+            <div className="folio-inset p-4 flex items-start gap-3 text-xs text-[#4A4E47]">
+              <Chrome className="w-4 h-4 text-[#264E36] shrink-0 mt-0.5" />
+              <div className="leading-relaxed">
+                <span className="font-mono-atlas font-bold text-[#1F2421] uppercase">
+                  Chrome Side Panel:
+                </span>{" "}
+                Load{" "}
+                <code className="font-mono-atlas bg-[#FFFDF8] px-1 border border-[#D4CBB7]">
+                  extension/dist
+                </code>{" "}
+                via <code className="font-mono-atlas">chrome://extensions</code> (Developer
+                Mode) to research live websites and download Excel files straight to your
+                computer.
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Chapter III: Editorial 3-Column Index */}
+        <section className="grid md:grid-cols-3 border-t-2 border-b border-[#1F2421] divide-y md:divide-y-0 md:divide-x divide-[#D4CBB7]">
+          <div className="py-5 md:pr-6 space-y-2">
+            <div className="flex items-center gap-2 font-mono-atlas text-[11px] uppercase tracking-wider text-[#B56E2B] font-bold">
+              <Compass className="w-3.5 h-3.5" /> I. General-Purpose Discovery
+            </div>
+            <h3 className="font-folio text-xl font-bold text-[#1F2421]">
+              Any Website. Any Objective.
+            </h3>
+            <p className="text-xs text-[#4A4E47] leading-relaxed">
+              Dynamically infers research plans and spreadsheet columns from plain English
+              — industrial hoses today, paneer recipes tomorrow — with zero hardcoded
+              verticals.
+            </p>
+          </div>
+
+          <div className="py-5 md:px-6 space-y-2">
+            <div className="flex items-center gap-2 font-mono-atlas text-[11px] uppercase tracking-wider text-[#264E36] font-bold">
+              <FileSpreadsheet className="w-3.5 h-3.5" /> II. Living Excel Folios
+            </div>
+            <h3 className="font-folio text-xl font-bold text-[#1F2421]">
+              Continue Across Websites
+            </h3>
+            <p className="text-xs text-[#4A4E47] leading-relaxed">
+              Download formatted <code className="font-mono-atlas">.xlsx</code> files
+              locally, and optionally save them to your account so you can append &amp;
+              deduplicate fresh findings from new sites days later.
+            </p>
+          </div>
+
+          <div className="py-5 md:pl-6 space-y-2">
+            <div className="flex items-center gap-2 font-mono-atlas text-[11px] uppercase tracking-wider text-[#1F2421] font-bold">
+              <ShieldCheck className="w-3.5 h-3.5" /> III. Respectful Automation
+            </div>
+            <h3 className="font-folio text-xl font-bold text-[#1F2421]">
+              Human Always in Control
+            </h3>
+            <p className="text-xs text-[#4A4E47] leading-relaxed">
+              Configurable page &amp; time budgets, Pause/Stop/Retry switches, never
+              invents missing values, and automatically pauses at CAPTCHAs or login walls.
+            </p>
+          </div>
+        </section>
+      </div>
     </div>
   );
 }

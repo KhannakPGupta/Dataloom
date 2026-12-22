@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import {
-  LayoutDashboard,
+  Compass,
   FileSpreadsheet,
-  History,
+  ScrollText,
   BookMarked,
-  Settings,
+  SlidersHorizontal,
   LogOut,
   RefreshCw,
 } from "lucide-react";
@@ -87,8 +87,8 @@ export function App() {
 
   if (booting) {
     return (
-      <div className="min-h-screen flex items-center justify-center text-sm text-slate-500">
-        Loading Dataloom...
+      <div className="min-h-screen flex items-center justify-center font-folio italic text-base text-[#4A4E47]">
+        Opening Dataloom Folio...
       </div>
     );
   }
@@ -105,154 +105,184 @@ export function App() {
     );
   }
 
-  const navItems: { id: TabId; label: string; icon: React.ReactNode; badge?: number }[] = [
-    { id: "overview", label: "Overview", icon: <LayoutDashboard className="w-4 h-4" /> },
+  const navItems: {
+    id: TabId;
+    numeral: string;
+    label: string;
+    icon: React.ReactNode;
+    badge?: number;
+  }[] = [
+    { id: "overview", numeral: "I.", label: "Overview", icon: <Compass className="w-4 h-4" /> },
     {
       id: "workbooks",
-      label: "My Workbooks",
+      numeral: "II.",
+      label: "My Folios",
       icon: <FileSpreadsheet className="w-4 h-4" />,
       badge: workbooks.length,
     },
     {
       id: "history",
-      label: "Research History",
-      icon: <History className="w-4 h-4" />,
+      numeral: "III.",
+      label: "Expedition Log",
+      icon: <ScrollText className="w-4 h-4" />,
       badge: history.length,
     },
     {
       id: "templates",
-      label: "Templates",
+      numeral: "IV.",
+      label: "Field Briefs",
       icon: <BookMarked className="w-4 h-4" />,
       badge: templates.length,
     },
-    { id: "settings", label: "Settings", icon: <Settings className="w-4 h-4" /> },
+    {
+      id: "settings",
+      numeral: "V.",
+      label: "Settings",
+      icon: <SlidersHorizontal className="w-4 h-4" />,
+    },
   ];
 
   return (
-    <div className="min-h-screen bg-slate-50 flex">
-      {/* Sidebar */}
-      <aside className="w-64 bg-slate-900 text-slate-200 flex flex-col justify-between p-4 shrink-0">
-        <div className="space-y-6">
-          <div className="flex items-center gap-2.5 px-2 pt-1">
-            <div className="w-8 h-8 rounded-lg bg-indigo-500 flex items-center justify-center font-bold text-white">
-              D
-            </div>
-            <div>
-              <div className="font-bold text-sm text-white leading-none">Dataloom</div>
-              <div className="text-[11px] text-slate-400 mt-0.5">
-                {health?.mock_mode ? "Dev Mock Mode" : "Gemini AI Ready"}
+    <div className="min-h-screen p-3 sm:p-5 lg:p-6">
+      <div className="max-w-7xl mx-auto folio-frame min-h-[calc(100vh-3rem)] flex flex-col lg:flex-row overflow-hidden">
+        {/* Left Archival Index Sidebar */}
+        <aside className="lg:w-64 bg-[#FAF6EC] border-b lg:border-b-0 lg:border-r border-[#C8BFA8] p-5 flex flex-col justify-between gap-6 shrink-0">
+          <div className="space-y-6">
+            {/* Masthead Emblem */}
+            <div className="border-b-2 border-[#1F2421] pb-4 space-y-1">
+              <div className="font-mono-atlas text-[10px] uppercase tracking-[0.2em] text-[#B56E2B]">
+                Cartographer's Desk
+              </div>
+              <div className="font-folio text-2xl font-bold tracking-tight text-[#1F2421] leading-none">
+                Dataloom
+              </div>
+              <div className="font-mono-atlas text-[11px] text-[#264E36] pt-1">
+                ● {health?.mock_mode ? "DEV MOCK MODE" : "GEMINI LIVE"}
               </div>
             </div>
-          </div>
 
-          <nav className="space-y-1">
-            {navItems.map((item) => {
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveTab(item.id);
-                    if (item.id !== "workbooks") setSelectedWorkbookId(null);
-                  }}
-                  className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium transition ${
-                    active
-                      ? "bg-indigo-600 text-white shadow-xs"
-                      : "text-slate-300 hover:bg-slate-800 hover:text-white"
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5">
-                    {item.icon}
-                    {item.label}
-                  </span>
-                  {item.badge !== undefined && item.badge > 0 && (
-                    <span
-                      className={`text-[11px] px-2 py-0.5 rounded-full font-semibold ${
-                        active
-                          ? "bg-white/20 text-white"
-                          : "bg-slate-800 text-slate-300"
-                      }`}
-                    >
-                      {item.badge}
+            {/* Roman Numeral Chapter Nav */}
+            <nav className="space-y-1">
+              {navItems.map((item) => {
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(item.id);
+                      if (item.id !== "workbooks") setSelectedWorkbookId(null);
+                    }}
+                    className={`w-full flex items-center justify-between px-3 py-2.5 text-sm transition border ${
+                      active
+                        ? "bg-[#264E36] text-[#FFFDF8] border-[#1D3C29] font-semibold"
+                        : "bg-transparent border-transparent text-[#3B3F39] hover:bg-[#EFE8D8] hover:border-[#D4CBB7]"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <span
+                        className={`font-folio italic text-xs w-5 text-left ${
+                          active ? "text-[#E6D5B8]" : "text-[#B56E2B]"
+                        }`}
+                      >
+                        {item.numeral}
+                      </span>
+                      {item.icon}
+                      <span>{item.label}</span>
                     </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-        </div>
+                    {item.badge !== undefined && item.badge > 0 && (
+                      <span
+                        className={`font-mono-atlas text-[11px] px-1.5 py-0.5 ${
+                          active
+                            ? "bg-[#FFFDF8]/20 text-[#FFFDF8]"
+                            : "bg-[#EFE8D8] text-[#4A4E47] border border-[#D4CBB7]"
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
 
-        {/* Account Footer */}
-        <div className="pt-4 border-t border-slate-800 space-y-2">
-          <div className="px-2">
-            <div className="text-xs font-semibold text-white truncate">
-              {user.display_name}
+          {/* Account Footer */}
+          <div className="pt-4 border-t border-[#C8BFA8] space-y-3">
+            <div>
+              <div className="font-folio text-sm font-bold text-[#1F2421] truncate">
+                {user.display_name}
+              </div>
+              <div className="font-mono-atlas text-[11px] text-[#6E685C] truncate">
+                {user.email}
+              </div>
             </div>
-            <div className="text-[11px] text-slate-400 truncate">{user.email}</div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => void refreshWorkspaceData()}
+                className="atlas-outline-btn flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 font-mono-atlas text-[11px] font-semibold uppercase"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`}
+                />
+                Sync
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                title="Sign out"
+                className="border border-[#C8BFA8] bg-[#FFFDF8] hover:bg-[#9E3329] hover:text-[#FFFDF8] hover:border-[#9E3329] px-3 py-1.5 text-[#4A4E47] transition"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
-          <div className="flex gap-1.5">
-            <button
-              type="button"
-              onClick={() => void refreshWorkspaceData()}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 py-2 text-xs font-medium text-slate-200"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
-              Sync
-            </button>
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 px-3 py-2 text-xs font-medium text-slate-200 hover:text-white transition"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-            </button>
+        </aside>
+
+        {/* Main Folio Page */}
+        <main className="flex-1 p-6 sm:p-8 lg:p-10 bg-[#FFFDF8] overflow-y-auto">
+          <div className="max-w-5xl mx-auto">
+            {activeTab === "overview" && (
+              <OverviewTab
+                workbooks={workbooks}
+                history={history}
+                templates={templates}
+                onOpenWorkbook={(id) => {
+                  setSelectedWorkbookId(id);
+                  setActiveTab("workbooks");
+                }}
+              />
+            )}
+
+            {activeTab === "workbooks" && (
+              <WorkbooksTab
+                workbooks={workbooks}
+                selectedId={selectedWorkbookId}
+                onSelect={setSelectedWorkbookId}
+                onRefresh={refreshWorkspaceData}
+              />
+            )}
+
+            {activeTab === "history" && (
+              <HistoryTab history={history} onRefresh={refreshWorkspaceData} />
+            )}
+
+            {activeTab === "templates" && (
+              <TemplatesTab templates={templates} onRefresh={refreshWorkspaceData} />
+            )}
+
+            {activeTab === "settings" && (
+              <SettingsTab
+                user={user}
+                health={health}
+                onUserUpdated={setUser}
+                onAccountDeleted={handleLogout}
+              />
+            )}
           </div>
-        </div>
-      </aside>
-
-      {/* Main Workspace */}
-      <main className="flex-1 p-6 lg:p-8 overflow-y-auto">
-        <div className="max-w-6xl mx-auto">
-          {activeTab === "overview" && (
-            <OverviewTab
-              workbooks={workbooks}
-              history={history}
-              templates={templates}
-              onOpenWorkbook={(id) => {
-                setSelectedWorkbookId(id);
-                setActiveTab("workbooks");
-              }}
-            />
-          )}
-
-          {activeTab === "workbooks" && (
-            <WorkbooksTab
-              workbooks={workbooks}
-              selectedId={selectedWorkbookId}
-              onSelect={setSelectedWorkbookId}
-              onRefresh={refreshWorkspaceData}
-            />
-          )}
-
-          {activeTab === "history" && (
-            <HistoryTab history={history} onRefresh={refreshWorkspaceData} />
-          )}
-
-          {activeTab === "templates" && (
-            <TemplatesTab templates={templates} onRefresh={refreshWorkspaceData} />
-          )}
-
-          {activeTab === "settings" && (
-            <SettingsTab
-              user={user}
-              health={health}
-              onUserUpdated={setUser}
-              onAccountDeleted={handleLogout}
-            />
-          )}
-        </div>
-      </main>
+        </main>
+      </div>
     </div>
   );
 }
