@@ -3,7 +3,7 @@ import {
   Globe,
   LogOut,
   RefreshCw,
-  Sparkles,
+  Compass,
   BookOpen,
   PlusCircle,
 } from "lucide-react";
@@ -287,35 +287,32 @@ export function App() {
 
   if (booting) {
     return (
-      <div className="min-h-screen flex items-center justify-center text-xs text-slate-500">
+      <div className="min-h-screen flex items-center justify-center font-folio italic text-xs text-[#6E685C]">
         Loading Dataloom...
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
-      {/* Top Bar */}
-      <header className="bg-slate-900 text-white px-3.5 py-2.5 flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <div className="w-6 h-6 rounded-md bg-indigo-500 flex items-center justify-center font-bold text-xs">
-            D
+    <div className="min-h-screen bg-[#F6F1E6] flex flex-col">
+      {/* Unified Parchment & Ink Header */}
+      <header className="bg-[#FFFDF8] border-b-2 border-[#1F2421] px-3.5 py-2.5 flex items-center justify-between">
+        <div>
+          <div className="font-folio text-lg font-bold text-[#1F2421] leading-none">
+            Dataloom
           </div>
-          <div>
-            <div className="text-xs font-bold leading-none">Dataloom</div>
-            <div className="text-[10px] text-slate-300 mt-0.5">
-              Autonomous Research Agent
-            </div>
+          <div className="font-mono-atlas text-[10px] text-[#6E685C] mt-0.5">
+            Autonomous Research Agent
           </div>
         </div>
 
         <div className="flex items-center gap-1.5">
           {health && (
             <span
-              className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+              className={`font-mono-atlas text-[10px] font-semibold px-2 py-0.5 border ${
                 health.mock_mode
-                  ? "bg-amber-400/20 text-amber-200 border border-amber-400/30"
-                  : "bg-emerald-400/20 text-emerald-200 border border-emerald-400/30"
+                  ? "bg-[#B56E2B]/12 text-[#8E521C] border-[#B56E2B]/35"
+                  : "bg-[#264E36]/12 text-[#264E36] border-[#264E36]/35"
               }`}
             >
               {health.mock_mode ? "MOCK MODE" : "GEMINI LIVE"}
@@ -326,7 +323,7 @@ export function App() {
               type="button"
               onClick={handleLogout}
               title={`Sign out (${user.email})`}
-              className="p-1 text-slate-300 hover:text-white"
+              className="p-1 text-[#6E685C] hover:text-[#9E3329]"
             >
               <LogOut className="w-3.5 h-3.5" />
             </button>
@@ -335,10 +332,10 @@ export function App() {
       </header>
 
       {/* Active Website Strip */}
-      <div className="bg-white border-b border-slate-200 px-3.5 py-1.5 flex items-center justify-between text-[11px]">
-        <div className="flex items-center gap-1.5 min-w-0 text-slate-700">
-          <Globe className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-          <span className="truncate font-medium">
+      <div className="bg-[#FAF6EC] border-b border-[#C8BFA8] px-3.5 py-1.5 flex items-center justify-between font-mono-atlas text-[11px]">
+        <div className="flex items-center gap-1.5 min-w-0 text-[#1F2421]">
+          <Globe className="w-3.5 h-3.5 text-[#264E36] shrink-0" />
+          <span className="truncate font-semibold">
             {activeTab ? activeTab.domain : "Open a website tab to research"}
           </span>
         </div>
@@ -346,7 +343,7 @@ export function App() {
           type="button"
           onClick={refreshActiveTab}
           title="Refresh active tab"
-          className="text-slate-400 hover:text-slate-700"
+          className="text-[#6E685C] hover:text-[#1F2421]"
         >
           <RefreshCw className="w-3.5 h-3.5" />
         </button>
@@ -364,23 +361,22 @@ export function App() {
           />
         ) : !task ? (
           <form onSubmit={handleCreatePlan} className="p-3 space-y-3">
-            <div className="rounded-xl bg-white border border-slate-200 p-3 shadow-xs space-y-2.5">
-              <label className="block text-xs font-bold text-slate-900">
-                What do you want Dataloom to find on this website?
+            <div className="ext-card p-3 space-y-2.5">
+              <label className="block font-folio text-sm font-bold text-[#1F2421]">
+                What should Dataloom find on this website?
               </label>
               <textarea
                 rows={4}
                 required
                 value={objective}
                 onChange={(e) => setObjective(e.target.value)}
-                placeholder="Example: Find all agricultural hoses on this website and collect their names, product codes, diameters, materials, pressure ratings, lengths, and prices."
-                className="w-full rounded-lg border border-slate-300 p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                placeholder="Example: Find all agricultural hoses on this website and collect their product names, product codes, diameters, materials, pressure ratings, lengths, and prices."
+                className="ext-input w-full p-2.5 text-xs"
               />
 
-              {/* Quick Examples */}
               <div className="space-y-1">
-                <div className="text-[10px] font-semibold text-slate-500 uppercase">
-                  Try an example prompt
+                <div className="font-mono-atlas text-[10px] font-semibold text-[#6E685C] uppercase">
+                  Example prompts
                 </div>
                 <div className="flex flex-wrap gap-1">
                   {["Agricultural Hoses", "Paneer Recipes", "Upcoming Events"].map(
@@ -389,7 +385,7 @@ export function App() {
                         key={label}
                         type="button"
                         onClick={() => setObjective(EXAMPLE_PROMPTS[idx])}
-                        className="text-[11px] bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-slate-700 px-2 py-1 rounded-md transition"
+                        className="font-mono-atlas text-[10px] bg-[#FAF6EC] hover:bg-[#EFE8D8] border border-[#D4CBB7] text-[#3B3F39] px-2 py-1 transition"
                       >
                         {label}
                       </button>
@@ -399,19 +395,18 @@ export function App() {
               </div>
             </div>
 
-            {/* Continue in Saved Excel Workbook */}
             {workbooks.length > 0 && (
-              <div className="rounded-xl bg-white border border-slate-200 p-3 shadow-xs space-y-1.5">
-                <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                  <BookOpen className="w-3.5 h-3.5 text-indigo-600" />
-                  Continue in Saved Excel Workbook (Optional)
+              <div className="ext-card p-3 space-y-1.5">
+                <label className="flex items-center gap-1.5 font-mono-atlas text-[11px] font-bold uppercase text-[#1F2421]">
+                  <BookOpen className="w-3.5 h-3.5 text-[#264E36]" />
+                  Continue in Saved Workbook
                 </label>
                 <select
                   value={continueWorkbookId}
                   onChange={(e) => setContinueWorkbookId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
+                  className="ext-input w-full px-2.5 py-1.5 text-xs font-mono-atlas"
                 >
-                  <option value="">Start a brand-new Excel workbook</option>
+                  <option value="">Start a new Excel workbook</option>
                   {workbooks.map((wb) => (
                     <option key={wb.id} value={wb.id}>
                       {wb.filename} ({wb.record_count} rows)
@@ -421,10 +416,12 @@ export function App() {
               </div>
             )}
 
-            <div className="rounded-xl bg-white border border-slate-200 p-3 shadow-xs flex items-center justify-between">
+            <div className="ext-card p-3 flex items-center justify-between">
               <div>
-                <div className="text-xs font-semibold text-slate-800">Page Limit</div>
-                <div className="text-[11px] text-slate-500">
+                <div className="font-mono-atlas text-[11px] font-bold uppercase text-[#1F2421]">
+                  Page Limit
+                </div>
+                <div className="text-[11px] text-[#6E685C]">
                   Stops safely after this many pages
                 </div>
               </div>
@@ -434,12 +431,12 @@ export function App() {
                 max={100}
                 value={maxPages}
                 onChange={(e) => setMaxPages(Number(e.target.value) || 25)}
-                className="w-20 rounded-lg border border-slate-300 px-2 py-1 text-xs text-right"
+                className="ext-input w-20 px-2 py-1 text-xs font-mono-atlas text-right"
               />
             </div>
 
             {error && (
-              <div className="rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs text-rose-700">
+              <div className="border border-[#9E3329]/40 bg-[#9E3329]/8 px-3 py-2 text-xs text-[#9E3329]">
                 {error}
               </div>
             )}
@@ -447,9 +444,9 @@ export function App() {
             <button
               type="submit"
               disabled={busy || !objective.trim()}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold py-2.5 shadow-xs transition"
+              className="ext-btn w-full inline-flex items-center justify-center gap-2 font-mono-atlas text-xs font-semibold uppercase py-2.5"
             >
-              <Sparkles className="w-4 h-4" />
+              <Compass className="w-4 h-4" />
               {busy ? "Analyzing Website..." : "Analyze Website & Create Plan"}
             </button>
           </form>
@@ -486,7 +483,7 @@ export function App() {
                   setError(null);
                   void loadUserWorkspace();
                 }}
-                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold py-2"
+                className="w-full inline-flex items-center justify-center gap-1.5 border border-[#1F2421] bg-[#FFFDF8] hover:bg-[#EFE8D8] text-[#1F2421] font-mono-atlas text-xs font-semibold uppercase py-2"
               >
                 <PlusCircle className="w-3.5 h-3.5" /> Start New Research Task
               </button>

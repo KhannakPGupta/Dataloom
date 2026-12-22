@@ -37,22 +37,22 @@ export function AuthView({ initialApiUrl, onAuthenticated }: AuthViewProps) {
   }
 
   return (
-    <div className="p-4 space-y-4">
-      <div className="rounded-xl bg-white border border-slate-200 p-4 shadow-sm">
-        <div className="flex gap-2 mb-4 bg-slate-100 p-1 rounded-lg">
+    <div className="p-3.5 space-y-3">
+      <div className="border border-[#1F2421] bg-[#FAF6EC] p-4 shadow-[4px_4px_0px_#D4CBB7]">
+        <div className="grid grid-cols-2 mb-4 border border-[#1F2421] bg-[#FFFDF8] p-0.5 font-mono-atlas text-[11px]">
           <button
             type="button"
             onClick={() => {
               setMode("login");
               setError(null);
             }}
-            className={`flex-1 py-1.5 text-xs font-semibold rounded-md transition ${
+            className={`py-1.5 font-semibold transition ${
               mode === "login"
-                ? "bg-white text-slate-900 shadow-xs"
-                : "text-slate-600 hover:text-slate-900"
+                ? "bg-[#1F2421] text-[#FFFDF8]"
+                : "text-[#4A4E47] hover:text-[#1F2421]"
             }`}
           >
-            Sign In
+            SIGN IN
           </button>
           <button
             type="button"
@@ -60,20 +60,20 @@ export function AuthView({ initialApiUrl, onAuthenticated }: AuthViewProps) {
               setMode("signup");
               setError(null);
             }}
-            className={`flex-1 py-1.5 text-xs font-semibold rounded-md transition ${
+            className={`py-1.5 font-semibold transition ${
               mode === "signup"
-                ? "bg-white text-slate-900 shadow-xs"
-                : "text-slate-600 hover:text-slate-900"
+                ? "bg-[#1F2421] text-[#FFFDF8]"
+                : "text-[#4A4E47] hover:text-[#1F2421]"
             }`}
           >
-            Create Account
+            CREATE ACCOUNT
           </button>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-3">
           {mode === "signup" && (
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+              <label className="block font-mono-atlas text-[10px] uppercase text-[#4A4E47] mb-1">
                 Display Name
               </label>
               <input
@@ -81,13 +81,13 @@ export function AuthView({ initialApiUrl, onAuthenticated }: AuthViewProps) {
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
                 placeholder="Your name"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="ext-input w-full px-3 py-2 text-xs"
               />
             </div>
           )}
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
+            <label className="block font-mono-atlas text-[10px] uppercase text-[#4A4E47] mb-1">
               Email
             </label>
             <input
@@ -96,13 +96,16 @@ export function AuthView({ initialApiUrl, onAuthenticated }: AuthViewProps) {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="you@example.com"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="ext-input w-full px-3 py-2 text-xs"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
-              Password {mode === "signup" && <span className="text-slate-400">(min 8 chars)</span>}
+            <label className="block font-mono-atlas text-[10px] uppercase text-[#4A4E47] mb-1">
+              Password{" "}
+              {mode === "signup" && (
+                <span className="text-[#6E685C] normal-case">(min 8 chars)</span>
+              )}
             </label>
             <input
               type="password"
@@ -111,12 +114,12 @@ export function AuthView({ initialApiUrl, onAuthenticated }: AuthViewProps) {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="ext-input w-full px-3 py-2 text-xs"
             />
           </div>
 
           {error && (
-            <div className="rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs text-rose-700">
+            <div className="border border-[#9E3329]/40 bg-[#9E3329]/8 px-3 py-2 text-xs text-[#9E3329]">
               {error}
             </div>
           )}
@@ -124,7 +127,7 @@ export function AuthView({ initialApiUrl, onAuthenticated }: AuthViewProps) {
           <button
             type="submit"
             disabled={loading}
-            className="w-full rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold py-2.5 transition"
+            className="ext-btn w-full font-mono-atlas text-xs font-semibold uppercase py-2.5"
           >
             {loading
               ? "Please wait..."
@@ -134,13 +137,13 @@ export function AuthView({ initialApiUrl, onAuthenticated }: AuthViewProps) {
           </button>
         </form>
 
-        <div className="mt-4 pt-3 border-t border-slate-100">
+        <div className="mt-4 pt-3 border-t border-[#D4CBB7]">
           <button
             type="button"
             onClick={() => setShowServerConfig((v) => !v)}
-            className="text-[11px] text-slate-500 hover:text-indigo-600 font-medium"
+            className="font-mono-atlas text-[11px] text-[#6E685C] hover:text-[#264E36] font-medium"
           >
-            {showServerConfig ? "Hide" : "Configure"} Backend Server URL
+            {showServerConfig ? "Hide" : "Configure"} Backend URL
           </button>
           {showServerConfig && (
             <div className="mt-2">
@@ -149,10 +152,10 @@ export function AuthView({ initialApiUrl, onAuthenticated }: AuthViewProps) {
                 value={apiUrl}
                 onChange={(e) => setApiUrl(e.target.value)}
                 placeholder="http://127.0.0.1:8000"
-                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono"
+                className="ext-input w-full px-2.5 py-1.5 text-xs font-mono-atlas"
               />
-              <p className="text-[11px] text-slate-500 mt-1">
-                Default is local FastAPI (`http://127.0.0.1:8000`). Swap to your deployed URL anytime.
+              <p className="text-[11px] text-[#6E685C] mt-1">
+                Default is local FastAPI (`http://127.0.0.1:8000`). Update when deployed.
               </p>
             </div>
           )}

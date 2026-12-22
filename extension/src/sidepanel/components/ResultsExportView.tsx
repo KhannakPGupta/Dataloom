@@ -45,7 +45,7 @@ export function ResultsExportView({
       await onDownload(fmt, filename, saveToAccount);
       setDownloadStatus(
         `Downloaded ${filename}.${fmt} to your computer${
-          saveToAccount ? " & saved to your Dataloom account" : ""
+          saveToAccount ? " and saved to your Dataloom account" : ""
         }.`
       );
     } catch (err) {
@@ -65,17 +65,16 @@ export function ResultsExportView({
 
   return (
     <div className="space-y-3">
-      {/* Export Controls Card */}
-      <div className="rounded-xl bg-white border border-slate-200 p-3 shadow-xs space-y-2.5">
-        <div className="flex items-center gap-1.5">
-          <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
-          <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide">
+      <div className="ext-card p-3 space-y-2.5">
+        <div className="flex items-center gap-1.5 border-b border-[#E3DCCB] pb-1.5">
+          <FileSpreadsheet className="w-4 h-4 text-[#264E36]" />
+          <h3 className="font-mono-atlas text-[11px] font-bold text-[#1F2421] uppercase tracking-wider">
             Download Spreadsheet ({task.records.length} records)
           </h3>
         </div>
 
         <div>
-          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+          <label className="block font-mono-atlas text-[10px] uppercase text-[#6E685C] mb-1">
             File Name
           </label>
           <input
@@ -83,39 +82,39 @@ export function ResultsExportView({
             value={filename}
             onChange={(e) => setFilename(e.target.value)}
             placeholder="Agricultural_Hoses_Research"
-            className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-indigo-500"
+            className="ext-input w-full px-2.5 py-1.5 text-xs font-mono-atlas"
           />
         </div>
 
-        <label className="flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer">
+        <label className="flex items-start gap-2 text-[11px] text-[#3B3F39] cursor-pointer">
           <input
             type="checkbox"
             checked={saveToAccount}
             onChange={(e) => setSaveToAccount(e.target.checked)}
-            className="rounded border-slate-300 text-indigo-600"
+            className="mt-0.5 accent-[#264E36]"
           />
           <span>
             {task.continue_workbook_id
               ? "Update this saved Excel workbook in my account"
-              : "Also save Excel workbook to my account (so I can continue later)"}
+              : "Also save Excel workbook to my account (continue later)"}
           </span>
         </label>
 
-        <div className="grid grid-cols-2 gap-1.5">
+        <div className="grid grid-cols-2 gap-1.5 font-mono-atlas">
           <button
             type="button"
             disabled={exporting !== null || task.records.length === 0}
             onClick={() => triggerExport("xlsx")}
-            className="col-span-2 inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold py-2 transition"
+            className="ext-btn col-span-2 inline-flex items-center justify-center gap-1.5 text-xs font-semibold uppercase py-2"
           >
-            <Download className="w-4 h-4" />
+            <Download className="w-3.5 h-3.5" />
             {exporting === "xlsx" ? "Generating Excel..." : "Download Excel (.xlsx)"}
           </button>
           <button
             type="button"
             disabled={exporting !== null || task.records.length === 0}
             onClick={() => triggerExport("csv")}
-            className="rounded-lg border border-slate-300 hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-medium py-1.5"
+            className="border border-[#1F2421] bg-[#FFFDF8] hover:bg-[#EFE8D8] disabled:opacity-45 text-[#1F2421] text-[11px] font-semibold uppercase py-1.5"
           >
             {exporting === "csv" ? "..." : "Export CSV"}
           </button>
@@ -123,51 +122,53 @@ export function ResultsExportView({
             type="button"
             disabled={exporting !== null || task.records.length === 0}
             onClick={() => triggerExport("json")}
-            className="rounded-lg border border-slate-300 hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-medium py-1.5"
+            className="border border-[#1F2421] bg-[#FFFDF8] hover:bg-[#EFE8D8] disabled:opacity-45 text-[#1F2421] text-[11px] font-semibold uppercase py-1.5"
           >
             {exporting === "json" ? "..." : "Export JSON"}
           </button>
         </div>
 
         {downloadStatus && (
-          <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 text-[11px] text-emerald-800">
+          <div className="bg-[#264E36]/10 border border-[#264E36]/30 px-2.5 py-1.5 text-[11px] text-[#1E3E2B]">
             {downloadStatus}
           </div>
         )}
       </div>
 
       {/* Live Records Preview & Inline Edit */}
-      <div className="rounded-xl bg-white border border-slate-200 p-3 shadow-xs space-y-2">
+      <div className="ext-card p-3 space-y-2">
         <div className="flex items-center justify-between">
-          <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide">
-            Collected Records Preview
+          <h3 className="font-mono-atlas text-[11px] font-bold text-[#1F2421] uppercase tracking-wider">
+            Collected Records
           </h3>
-          <span className="text-[10px] text-slate-500">Click any cell to edit</span>
+          <span className="font-mono-atlas text-[10px] text-[#6E685C]">
+            Click cell to edit
+          </span>
         </div>
 
         {task.records.length === 0 ? (
-          <p className="text-xs text-slate-500 py-4 text-center">
+          <p className="text-xs text-[#6E685C] py-4 text-center">
             No matching records extracted yet.
           </p>
         ) : (
-          <div className="overflow-x-auto max-h-64 overflow-y-auto border border-slate-200 rounded-lg">
-            <table className="w-full text-[11px] border-collapse">
-              <thead className="bg-slate-100 sticky top-0">
+          <div className="overflow-x-auto max-h-64 overflow-y-auto border border-[#1F2421]">
+            <table className="w-full text-[11px] font-mono-atlas border-collapse">
+              <thead className="bg-[#1F2421] text-[#FFFDF8] sticky top-0">
                 <tr>
                   {visibleCols.map((col) => (
                     <th
                       key={col.key}
-                      className="text-left font-semibold text-slate-700 px-2 py-1.5 border-b border-slate-200 whitespace-nowrap"
+                      className="text-left font-semibold px-2 py-1.5 whitespace-nowrap"
                     >
                       {col.label}
                     </th>
                   ))}
-                  <th className="w-7 border-b border-slate-200" />
+                  <th className="w-7" />
                 </tr>
               </thead>
-              <tbody>
+              <tbody className="divide-y divide-[#E3DCCB]">
                 {task.records.map((rec) => (
-                  <tr key={rec.id} className="border-b border-slate-100 hover:bg-slate-50">
+                  <tr key={rec.id} className="hover:bg-[#F6F1E6]">
                     {visibleCols.map((col) => {
                       const val = rec.data[col.key];
                       const displayVal = Array.isArray(val)
@@ -198,12 +199,12 @@ export function ResultsExportView({
                                   if (e.key === "Enter") void commitEdit();
                                   if (e.key === "Escape") setEditingCell(null);
                                 }}
-                                className="w-24 rounded border border-indigo-400 px-1 py-0.5 text-[11px]"
+                                className="ext-input w-24 px-1 py-0.5 text-[11px]"
                               />
                               <button
                                 type="button"
                                 onClick={() => void commitEdit()}
-                                className="text-emerald-600"
+                                className="text-[#264E36]"
                               >
                                 <Check className="w-3 h-3" />
                               </button>
@@ -223,13 +224,13 @@ export function ResultsExportView({
                               <span
                                 className={
                                   displayVal
-                                    ? "text-slate-800 truncate"
-                                    : "text-slate-400 italic"
+                                    ? "text-[#1F2421] truncate"
+                                    : "text-[#8A8374] italic"
                                 }
                               >
                                 {displayVal || "Unavailable"}
                               </span>
-                              <Edit3 className="w-2.5 h-2.5 text-slate-300 opacity-0 group-hover:opacity-100 shrink-0" />
+                              <Edit3 className="w-2.5 h-2.5 text-[#9C9484] opacity-0 group-hover:opacity-100 shrink-0" />
                             </button>
                           )}
                         </td>
@@ -240,7 +241,7 @@ export function ResultsExportView({
                         type="button"
                         onClick={() => void onDeleteRecord(rec.id)}
                         title="Remove row"
-                        className="text-slate-400 hover:text-rose-600"
+                        className="text-[#6E685C] hover:text-[#9E3329]"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>

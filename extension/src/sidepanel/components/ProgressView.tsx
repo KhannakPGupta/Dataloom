@@ -11,11 +11,11 @@ interface ProgressViewProps {
 }
 
 const STATUS_BADGE: Record<string, string> = {
-  running: "bg-indigo-100 text-indigo-800",
-  paused: "bg-amber-100 text-amber-800",
-  completed: "bg-emerald-100 text-emerald-800",
-  stopped: "bg-slate-200 text-slate-800",
-  failed: "bg-rose-100 text-rose-800",
+  running: "bg-[#264E36] text-[#FFFDF8]",
+  paused: "bg-[#B56E2B] text-[#FFFDF8]",
+  completed: "bg-[#264E36]/15 text-[#264E36] border border-[#264E36]/30",
+  stopped: "bg-[#EFE8D8] text-[#4A4E47] border border-[#C8BFA8]",
+  failed: "bg-[#9E3329]/15 text-[#9E3329] border border-[#9E3329]/30",
 };
 
 export function ProgressView({
@@ -31,46 +31,49 @@ export function ProgressView({
   const isFinished = task.status === "completed" || task.status === "stopped";
 
   return (
-    <div className="rounded-xl bg-white border border-slate-200 p-3 shadow-xs space-y-3">
+    <div className="ext-card p-3 space-y-3">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <div className="text-[11px] font-medium text-slate-500">{task.domain}</div>
-          <div className="text-xs font-semibold text-slate-900 line-clamp-2">
+          <div className="font-mono-atlas text-[11px] font-semibold text-[#264E36]">
+            {task.domain}
+          </div>
+          <div className="text-xs font-semibold text-[#1F2421] line-clamp-2">
             {task.objective}
           </div>
         </div>
         <span
-          className={`shrink-0 text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
-            STATUS_BADGE[task.status] || "bg-slate-100 text-slate-700"
+          className={`shrink-0 font-mono-atlas text-[10px] font-bold uppercase px-2 py-0.5 ${
+            STATUS_BADGE[task.status] || "bg-[#EFE8D8] text-[#4A4E47]"
           }`}
         >
           {task.status}
         </span>
       </div>
 
-      {/* Current Page URL */}
       {task.current_url && (
-        <div className="rounded-md bg-slate-50 border border-slate-200 px-2.5 py-1.5 text-[11px] text-slate-600 truncate">
-          <span className="font-semibold text-slate-700">Page:</span> {task.current_url}
+        <div className="bg-[#F6F1E6] border border-[#D4CBB7] px-2.5 py-1.5 font-mono-atlas text-[11px] text-[#4A4E47] truncate">
+          <span className="font-bold text-[#1F2421]">URL:</span> {task.current_url}
         </div>
       )}
 
-      {/* Live Metrics Grid */}
       <div className="grid grid-cols-5 gap-1.5 text-center">
         <MetricBox label="Visited" value={task.stats.pages_visited} />
         <MetricBox label="Relevant" value={task.stats.relevant_found} />
         <MetricBox label="Records" value={task.stats.records_extracted} accent />
         <MetricBox label="Skipped" value={task.stats.pages_skipped} />
-        <MetricBox label="Failed" value={task.stats.pages_failed} warn={task.stats.pages_failed > 0} />
+        <MetricBox
+          label="Failed"
+          value={task.stats.pages_failed}
+          warn={task.stats.pages_failed > 0}
+        />
       </div>
 
-      {/* Notices / Limits / Blockers */}
       {task.notice && (
         <div
-          className={`rounded-lg px-2.5 py-2 text-[11px] flex gap-2 items-start border ${
+          className={`px-2.5 py-2 text-[11px] flex gap-2 items-start border ${
             task.stats.limit_reached || isPaused
-              ? "bg-amber-50 border-amber-200 text-amber-900"
-              : "bg-emerald-50 border-emerald-200 text-emerald-900"
+              ? "bg-[#B56E2B]/10 border-[#B56E2B]/35 text-[#5C3612]"
+              : "bg-[#264E36]/10 border-[#264E36]/30 text-[#1E3E2B]"
           }`}
         >
           {isFinished && !task.stats.limit_reached ? (
@@ -83,8 +86,10 @@ export function ProgressView({
       )}
 
       {task.errors.length > 0 && (
-        <div className="rounded-lg bg-rose-50 border border-rose-200 p-2 text-[11px] text-rose-800 space-y-1 max-h-24 overflow-y-auto">
-          <div className="font-semibold">Errors & Limitations ({task.errors.length})</div>
+        <div className="bg-[#9E3329]/8 border border-[#9E3329]/30 p-2 text-[11px] text-[#9E3329] space-y-1 max-h-24 overflow-y-auto">
+          <div className="font-mono-atlas font-bold">
+            Errors &amp; Limitations ({task.errors.length})
+          </div>
           {task.errors.slice(-3).map((err, i) => (
             <div key={i} className="truncate" title={err}>
               • {err}
@@ -93,14 +98,13 @@ export function ProgressView({
         </div>
       )}
 
-      {/* User Controls */}
-      <div className="flex flex-wrap gap-1.5 pt-1">
+      <div className="flex flex-wrap gap-1.5 pt-1 font-mono-atlas">
         {isRunning && (
           <button
             type="button"
             disabled={busy}
             onClick={onPause}
-            className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold py-2"
+            className="flex-1 inline-flex items-center justify-center gap-1 bg-[#B56E2B] hover:bg-[#935720] text-[#FFFDF8] text-xs font-semibold py-2 uppercase"
           >
             <Pause className="w-3.5 h-3.5" /> Pause
           </button>
@@ -111,7 +115,7 @@ export function ProgressView({
             type="button"
             disabled={busy}
             onClick={onResume}
-            className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold py-2"
+            className="ext-btn flex-1 inline-flex items-center justify-center gap-1 text-xs font-semibold py-2 uppercase"
           >
             <Play className="w-3.5 h-3.5" /> Resume
           </button>
@@ -122,7 +126,7 @@ export function ProgressView({
             type="button"
             disabled={busy}
             onClick={onStop}
-            className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold py-2"
+            className="flex-1 inline-flex items-center justify-center gap-1 bg-[#1F2421] hover:bg-[#3B3F39] text-[#FFFDF8] text-xs font-semibold py-2 uppercase"
           >
             <Square className="w-3.5 h-3.5" /> Stop
           </button>
@@ -133,9 +137,9 @@ export function ProgressView({
             type="button"
             disabled={busy}
             onClick={onRetryFailed}
-            className="w-full inline-flex items-center justify-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold py-1.5"
+            className="w-full inline-flex items-center justify-center gap-1 border border-[#264E36] bg-[#264E36]/10 hover:bg-[#264E36]/20 text-[#264E36] text-xs font-semibold py-1.5 uppercase"
           >
-            <RotateCcw className="w-3.5 h-3.5" /> Retry Failed Pages ({task.stats.pages_failed})
+            <RotateCcw className="w-3.5 h-3.5" /> Retry Failed ({task.stats.pages_failed})
           </button>
         )}
       </div>
@@ -156,16 +160,16 @@ function MetricBox({
 }) {
   return (
     <div
-      className={`rounded-lg py-1.5 px-1 border ${
+      className={`py-1.5 px-1 border ${
         accent
-          ? "bg-indigo-50 border-indigo-200 text-indigo-900"
+          ? "bg-[#264E36]/10 border-[#264E36]/35 text-[#264E36]"
           : warn
-          ? "bg-rose-50 border-rose-200 text-rose-800"
-          : "bg-slate-50 border-slate-200 text-slate-800"
+          ? "bg-[#9E3329]/10 border-[#9E3329]/35 text-[#9E3329]"
+          : "bg-[#FAF6EC] border-[#D4CBB7] text-[#1F2421]"
       }`}
     >
-      <div className="text-sm font-bold leading-tight">{value}</div>
-      <div className="text-[10px] text-slate-500">{label}</div>
+      <div className="font-folio text-sm font-bold leading-tight">{value}</div>
+      <div className="font-mono-atlas text-[9px] uppercase text-[#6E685C]">{label}</div>
     </div>
   );
 }
