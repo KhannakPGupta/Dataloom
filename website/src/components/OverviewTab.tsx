@@ -1,10 +1,11 @@
 import {
   FileSpreadsheet,
-  History,
+  ScrollText,
   BookMarked,
   Database,
   Download,
   ExternalLink,
+  Chrome,
 } from "lucide-react";
 import type {
   ResearchHistoryEntry,
@@ -29,56 +30,66 @@ export function OverviewTab({
   const totalRecords = history.reduce((sum, h) => sum + (h.records_extracted || 0), 0);
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">Workspace Overview</h1>
-        <p className="text-sm text-slate-500 mt-1">
-          Manage your saved Excel workbooks, research history, and reusable templates.
+    <div className="space-y-8">
+      {/* Chapter Header */}
+      <div className="border-b-2 border-[#1F2421] pb-4 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <div className="font-mono-atlas text-xs uppercase tracking-[0.18em] text-[#B56E2B]">
+            Chapter I · Atlas Summary
+          </div>
+          <h1 className="font-folio text-3xl font-bold text-[#1F2421] mt-1">
+            Workspace Overview
+          </h1>
+        </div>
+        <p className="font-folio italic text-sm text-[#4A4E47]">
+          All saved Excel folios, expedition summaries, and reusable field briefs.
         </p>
       </div>
 
-      {/* KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard
-          icon={<History className="w-5 h-5 text-indigo-600" />}
-          label="Research Tasks"
+      {/* Engraved 4-Column Index Metrics */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 border border-[#1F2421] bg-[#FAF6EC] divide-y lg:divide-y-0 lg:divide-x divide-[#C8BFA8]">
+        <StatCell
+          icon={<ScrollText className="w-4 h-4 text-[#B56E2B]" />}
+          label="Expeditions"
           value={history.length}
         />
-        <StatCard
-          icon={<Database className="w-5 h-5 text-emerald-600" />}
-          label="Records Collected"
+        <StatCell
+          icon={<Database className="w-4 h-4 text-[#264E36]" />}
+          label="Specimens Pressed"
           value={totalRecords}
         />
-        <StatCard
-          icon={<FileSpreadsheet className="w-5 h-5 text-sky-600" />}
-          label="Saved Excel Workbooks"
+        <StatCell
+          icon={<FileSpreadsheet className="w-4 h-4 text-[#264E36]" />}
+          label="Saved Folios (.xlsx)"
           value={workbooks.length}
         />
-        <StatCard
-          icon={<BookMarked className="w-5 h-5 text-amber-600" />}
-          label="Saved Templates"
+        <StatCell
+          icon={<BookMarked className="w-4 h-4 text-[#B56E2B]" />}
+          label="Field Briefs"
           value={templates.length}
         />
       </div>
 
-      {/* Two-Column Recent Activity */}
+      {/* Two-Column Broadsheet Spread */}
       <div className="grid lg:grid-cols-2 gap-6">
-        {/* Recently Saved Workbooks */}
-        <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-xs space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wide">
-              Saved Excel Workbooks
+        {/* Saved Excel Folios */}
+        <div className="folio-card p-5 space-y-4">
+          <div className="flex items-center justify-between border-b border-[#DDD5C3] pb-2.5">
+            <h2 className="font-mono-atlas text-xs font-bold uppercase tracking-wider text-[#1F2421]">
+              Saved Excel Folios
             </h2>
-            <span className="text-xs text-slate-500">Continue anytime in Chrome</span>
+            <span className="font-mono-atlas text-[11px] text-[#264E36]">
+              CONTINUE-LATER READY
+            </span>
           </div>
 
           {workbooks.length === 0 ? (
-            <p className="text-sm text-slate-500 py-6 text-center">
-              No saved workbooks yet. Run a research task in the Chrome Side Panel and
-              check <strong>"Save Excel workbook to my account"</strong>.
+            <p className="font-folio italic text-sm text-[#6E685C] py-6 text-center">
+              No saved folios yet. Run a research expedition in the Chrome Side Panel and
+              tick <strong>“Also save Excel workbook to my account”</strong>.
             </p>
           ) : (
-            <div className="divide-y divide-slate-100">
+            <div className="divide-y divide-[#E7DFCE]">
               {workbooks.slice(0, 5).map((wb) => (
                 <div
                   key={wb.id}
@@ -88,30 +99,30 @@ export function OverviewTab({
                     <button
                       type="button"
                       onClick={() => onOpenWorkbook(wb.id)}
-                      className="text-sm font-semibold text-slate-900 hover:text-indigo-600 truncate block text-left"
+                      className="font-folio text-base font-bold text-[#1F2421] hover:text-[#264E36] truncate block text-left"
                     >
                       {wb.name}
                     </button>
-                    <div className="text-xs text-slate-500 truncate">
-                      {wb.filename} • {wb.record_count} rows • {wb.domains.join(", ")}
+                    <div className="font-mono-atlas text-[11px] text-[#6E685C] truncate">
+                      {wb.filename} · {wb.record_count} rows · {wb.domains.join(", ")}
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1.5 shrink-0 font-mono-atlas text-[11px]">
                     <button
                       type="button"
                       onClick={() => onOpenWorkbook(wb.id)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 hover:bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700"
+                      className="atlas-outline-btn inline-flex items-center gap-1 px-2.5 py-1.5"
                     >
-                      <ExternalLink className="w-3.5 h-3.5" /> View
+                      <ExternalLink className="w-3 h-3" /> Open
                     </button>
                     <button
                       type="button"
                       onClick={() =>
                         void webApi.downloadWorkbook(wb.id, "xlsx", wb.filename)
                       }
-                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1.5 text-xs font-semibold text-white"
+                      className="atlas-btn inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold"
                     >
-                      <Download className="w-3.5 h-3.5" /> .xlsx
+                      <Download className="w-3 h-3" /> .XLSX
                     </button>
                   </div>
                 </div>
@@ -120,32 +131,36 @@ export function OverviewTab({
           )}
         </div>
 
-        {/* Recent Research Tasks */}
-        <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-xs space-y-4">
-          <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wide">
-            Recent Research Tasks
-          </h2>
+        {/* Recent Expeditions */}
+        <div className="folio-card p-5 space-y-4">
+          <div className="flex items-center justify-between border-b border-[#DDD5C3] pb-2.5">
+            <h2 className="font-mono-atlas text-xs font-bold uppercase tracking-wider text-[#1F2421]">
+              Recent Expeditions
+            </h2>
+            <span className="font-mono-atlas text-[11px] text-[#6E685C]">
+              LIGHTWEIGHT LOG
+            </span>
+          </div>
 
           {history.length === 0 ? (
-            <p className="text-sm text-slate-500 py-6 text-center">
-              Your research history will appear here automatically after your first run.
+            <p className="font-folio italic text-sm text-[#6E685C] py-6 text-center">
+              Your expedition history will be recorded here automatically once you start
+              researching websites.
             </p>
           ) : (
-            <div className="divide-y divide-slate-100">
+            <div className="divide-y divide-[#E7DFCE]">
               {history.slice(0, 5).map((item) => (
                 <div key={item.id} className="py-3 space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-indigo-700">
-                      {item.domain}
-                    </span>
-                    <span className="text-[11px] font-semibold uppercase px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
+                  <div className="flex items-center justify-between gap-2 font-mono-atlas text-[11px]">
+                    <span className="font-semibold text-[#264E36]">{item.domain}</span>
+                    <span className="uppercase px-2 py-0.5 bg-[#EFE8D8] border border-[#D4CBB7] text-[#4A4E47]">
                       {item.status}
                     </span>
                   </div>
-                  <p className="text-sm text-slate-800 line-clamp-1">{item.objective}</p>
-                  <div className="text-xs text-slate-500">
-                    {item.records_extracted} records • {item.pages_visited} pages visited
-                    {item.export_filename ? ` • ${item.export_filename}` : ""}
+                  <p className="text-sm text-[#1F2421] line-clamp-1">{item.objective}</p>
+                  <div className="font-mono-atlas text-[11px] text-[#6E685C]">
+                    {item.records_extracted} records · {item.pages_visited} pages charted
+                    {item.export_filename ? ` · ${item.export_filename}` : ""}
                   </div>
                 </div>
               ))}
@@ -153,11 +168,24 @@ export function OverviewTab({
           )}
         </div>
       </div>
+
+      {/* Side Panel Companion Reminder */}
+      <div className="folio-inset p-4 flex items-start gap-3 text-xs text-[#4A4E47]">
+        <Chrome className="w-4 h-4 text-[#264E36] shrink-0 mt-0.5" />
+        <p className="leading-relaxed">
+          <span className="font-mono-atlas font-bold text-[#1F2421] uppercase">
+            Tip — Continue Across Websites:
+          </span>{" "}
+          Any Excel folio saved here appears automatically in the{" "}
+          <strong>“Continue in Saved Excel Workbook”</strong> dropdown inside your Chrome
+          Side Panel so you can keep adding &amp; deduplicating rows from new sites.
+        </p>
+      </div>
     </div>
   );
 }
 
-function StatCard({
+function StatCell({
   icon,
   label,
   value,
@@ -167,14 +195,12 @@ function StatCard({
   value: number;
 }) {
   return (
-    <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-xs flex items-center gap-4">
-      <div className="w-11 h-11 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-center shrink-0">
+    <div className="p-4 space-y-1">
+      <div className="flex items-center gap-2 font-mono-atlas text-[11px] uppercase tracking-wider text-[#6E685C]">
         {icon}
+        <span>{label}</span>
       </div>
-      <div>
-        <div className="text-2xl font-bold text-slate-900 leading-tight">{value}</div>
-        <div className="text-xs font-medium text-slate-500">{label}</div>
-      </div>
+      <div className="font-folio text-3xl font-bold text-[#1F2421]">{value}</div>
     </div>
   );
 }

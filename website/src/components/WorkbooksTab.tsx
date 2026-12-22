@@ -57,7 +57,7 @@ export function WorkbooksTab({
         if (active) setPreview(data);
       })
       .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : "Failed to load workbook.");
+        if (active) setError(err instanceof Error ? err.message : "Failed to load folio.");
       })
       .finally(() => {
         if (active) setLoadingPreview(false);
@@ -94,7 +94,7 @@ export function WorkbooksTab({
   }
 
   async function handleDelete(id: string) {
-    if (!confirm("Permanently delete this saved Excel workbook?")) return;
+    if (!confirm("Permanently delete this saved Excel folio?")) return;
     try {
       await webApi.deleteWorkbook(id);
       if (selectedId === id) onSelect(null);
@@ -112,71 +112,73 @@ export function WorkbooksTab({
     }
   }
 
-  // Spreadsheet Detail View
+  // Pressed Dataset Spreadsheet Viewer
   if (selectedId) {
     return (
-      <div className="space-y-4">
+      <div className="space-y-5">
         <button
           type="button"
           onClick={() => onSelect(null)}
-          className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900"
+          className="inline-flex items-center gap-1.5 font-mono-atlas text-xs uppercase tracking-wider text-[#4A4E47] hover:text-[#1F2421]"
         >
-          <ArrowLeft className="w-4 h-4" /> Back to My Workbooks
+          <ArrowLeft className="w-3.5 h-3.5" /> Return to My Folios
         </button>
 
         {error && (
-          <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-sm text-rose-700">
+          <div className="border border-[#9E3329]/40 bg-[#9E3329]/8 px-4 py-3 text-xs text-[#9E3329]">
             {error}
           </div>
         )}
 
         {loadingPreview || !preview ? (
-          <div className="rounded-2xl bg-white border border-slate-200 p-10 text-center text-sm text-slate-500">
-            Reading Excel workbook...
+          <div className="folio-card p-10 text-center font-folio italic text-sm text-[#6E685C]">
+            Unfolding Excel folio...
           </div>
         ) : (
-          <div className="space-y-4">
-            <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-xs flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-5">
+            <div className="border-b-2 border-[#1F2421] pb-4 flex flex-wrap items-end justify-between gap-4">
               <div>
-                <h1 className="text-xl font-bold text-slate-900">
+                <div className="font-mono-atlas text-xs uppercase tracking-[0.18em] text-[#B56E2B]">
+                  Pressed Dataset · {preview.workbook.domains.join(" · ")}
+                </div>
+                <h1 className="font-folio text-3xl font-bold text-[#1F2421] mt-1">
                   {preview.workbook.name}
                 </h1>
-                <p className="text-xs text-slate-500 mt-1">
-                  {preview.workbook.filename} • {preview.records.length} rows •{" "}
-                  {formatBytes(preview.workbook.file_size_bytes)} • Sources:{" "}
-                  {preview.workbook.domains.join(", ")}
+                <p className="font-mono-atlas text-xs text-[#6E685C] mt-1">
+                  {preview.workbook.filename} · {preview.records.length} rows ·{" "}
+                  {formatBytes(preview.workbook.file_size_bytes)}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void handleDownload(preview.workbook, "xlsx")}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white"
-                >
-                  <Download className="w-4 h-4" /> Download .xlsx
-                </button>
+              <div className="flex items-center gap-2 font-mono-atlas text-xs">
                 <button
                   type="button"
                   onClick={() => void handleDownload(preview.workbook, "csv")}
-                  className="rounded-lg border border-slate-300 hover:bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700"
+                  className="atlas-outline-btn px-3 py-2"
                 >
-                  CSV
+                  EXPORT CSV
                 </button>
                 <button
                   type="button"
                   onClick={() => void handleDownload(preview.workbook, "json")}
-                  className="rounded-lg border border-slate-300 hover:bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700"
+                  className="atlas-outline-btn px-3 py-2"
                 >
                   JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDownload(preview.workbook, "xlsx")}
+                  className="atlas-btn inline-flex items-center gap-1.5 px-4 py-2 font-semibold"
+                >
+                  <Download className="w-3.5 h-3.5" /> DOWNLOAD .XLSX
                 </button>
               </div>
             </div>
 
-            {/* Spreadsheet-Like Preview Grid */}
-            <div className="rounded-2xl bg-white border border-slate-200 shadow-xs overflow-hidden">
+            {/* Archival Spreadsheet Table */}
+            <div className="border border-[#1F2421] bg-[#FFFDF8] overflow-hidden">
               <div className="overflow-x-auto max-h-[65vh]">
-                <table className="w-full text-xs border-collapse">
-                  <thead className="bg-slate-900 text-white sticky top-0">
+                <table className="w-full text-xs font-mono-atlas border-collapse">
+                  <thead className="bg-[#1F2421] text-[#FFFDF8] sticky top-0">
                     <tr>
                       <th className="px-3 py-2.5 text-left font-semibold w-10">#</th>
                       {preview.columns.map((col) => (
@@ -189,12 +191,10 @@ export function WorkbooksTab({
                       ))}
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-[#E3DCCB]">
                     {preview.records.map((rec, rowIdx) => (
-                      <tr key={rec.id} className="hover:bg-slate-50">
-                        <td className="px-3 py-2.5 text-slate-400 font-mono">
-                          {rowIdx + 1}
-                        </td>
+                      <tr key={rec.id} className="hover:bg-[#F6F1E6]">
+                        <td className="px-3 py-2.5 text-[#6E685C]">{rowIdx + 1}</td>
                         {preview.columns.map((col) => {
                           const raw = rec.data[col.key];
                           const isUrl =
@@ -215,15 +215,15 @@ export function WorkbooksTab({
                                   href={raw}
                                   target="_blank"
                                   rel="noreferrer"
-                                  className="inline-flex items-center gap-1 text-indigo-600 hover:underline break-all"
+                                  className="inline-flex items-center gap-1 text-[#264E36] underline underline-offset-2 hover:text-[#B56E2B] break-all"
                                 >
                                   {raw}
                                   <ExternalLink className="w-3 h-3 shrink-0" />
                                 </a>
                               ) : display ? (
-                                <span className="text-slate-800">{display}</span>
+                                <span className="text-[#1F2421]">{display}</span>
                               ) : (
-                                <span className="text-slate-400 italic">Unavailable</span>
+                                <span className="text-[#8A8374] italic">Unavailable</span>
                               )}
                             </td>
                           );
@@ -240,56 +240,57 @@ export function WorkbooksTab({
     );
   }
 
-  // Saved Workbooks List View
+  // Saved Excel Folios Grid
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-6">
+      <div className="border-b-2 border-[#1F2421] pb-4 flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">My Excel Workbooks</h1>
-          <p className="text-sm text-slate-500 mt-1">
-            Preview, re-download, or continue researching inside any saved{" "}
-            <code>.xlsx</code> workbook from the Chrome Side Panel.
-          </p>
+          <div className="font-mono-atlas text-xs uppercase tracking-[0.18em] text-[#B56E2B]">
+            Chapter II · Pressed Excel Archive
+          </div>
+          <h1 className="font-folio text-3xl font-bold text-[#1F2421] mt-1">
+            My Excel Folios
+          </h1>
         </div>
 
         <div className="relative w-full sm:w-72">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <Search className="w-4 h-4 text-[#6E685C] absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search workbooks or domains..."
-            className="w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            placeholder="Filter folios or domains..."
+            className="atlas-input w-full pl-9 pr-3 py-2 text-xs font-mono-atlas"
           />
         </div>
       </div>
 
       {error && (
-        <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-sm text-rose-700">
+        <div className="border border-[#9E3329]/40 bg-[#9E3329]/8 px-4 py-3 text-xs text-[#9E3329]">
           {error}
         </div>
       )}
 
       {filtered.length === 0 ? (
-        <div className="rounded-2xl bg-white border border-slate-200 p-10 text-center space-y-2">
-          <FileSpreadsheet className="w-10 h-10 text-slate-300 mx-auto" />
-          <div className="text-sm font-semibold text-slate-700">
-            No saved workbooks found
+        <div className="folio-inset p-10 text-center space-y-2">
+          <FileSpreadsheet className="w-9 h-9 text-[#9C9484] mx-auto" />
+          <div className="font-folio text-lg font-bold text-[#1F2421]">
+            No saved folios found
           </div>
-          <p className="text-xs text-slate-500 max-w-md mx-auto">
-            Run a research task in the Dataloom Chrome Side Panel and tick{" "}
-            <strong>"Also save Excel workbook to my account"</strong> so you can view it
-            here or continue appending records from other websites later.
+          <p className="text-xs text-[#6E685C] max-w-md mx-auto leading-relaxed">
+            Run a research expedition in the Chrome Side Panel and tick{" "}
+            <strong>“Also save Excel workbook to my account”</strong> to archive it here
+            and continue appending rows across other websites later.
           </p>
         </div>
       ) : (
-        <div className="grid md:grid-cols-2 gap-4">
+        <div className="grid md:grid-cols-2 gap-5">
           {filtered.map((wb) => (
             <div
               key={wb.id}
-              className="rounded-2xl bg-white border border-slate-200 p-5 shadow-xs flex flex-col justify-between gap-4"
+              className="border border-[#1F2421] bg-[#FAF6EC] p-5 flex flex-col justify-between gap-4 shadow-[4px_4px_0px_#DDD5C3]"
             >
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 <div className="flex items-start justify-between gap-2">
                   {renamingId === wb.id ? (
                     <div className="flex items-center gap-1.5 flex-1">
@@ -301,19 +302,19 @@ export function WorkbooksTab({
                           if (e.key === "Enter") void handleRename(wb.id);
                           if (e.key === "Escape") setRenamingId(null);
                         }}
-                        className="flex-1 rounded-lg border border-indigo-400 px-2.5 py-1 text-sm"
+                        className="atlas-input flex-1 px-2.5 py-1 text-sm"
                       />
                       <button
                         type="button"
                         onClick={() => void handleRename(wb.id)}
-                        className="p-1 text-emerald-600"
+                        className="p-1 text-[#264E36]"
                       >
                         <Check className="w-4 h-4" />
                       </button>
                       <button
                         type="button"
                         onClick={() => setRenamingId(null)}
-                        className="p-1 text-slate-400"
+                        className="p-1 text-[#6E685C]"
                       >
                         <X className="w-4 h-4" />
                       </button>
@@ -322,7 +323,7 @@ export function WorkbooksTab({
                     <button
                       type="button"
                       onClick={() => onSelect(wb.id)}
-                      className="text-base font-bold text-slate-900 hover:text-indigo-600 text-left"
+                      className="font-folio text-xl font-bold text-[#1F2421] hover:text-[#264E36] text-left"
                     >
                       {wb.name}
                     </button>
@@ -331,39 +332,41 @@ export function WorkbooksTab({
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
-                      title="Rename workbook"
+                      title="Rename folio"
                       onClick={() => {
                         setRenamingId(wb.id);
                         setRenameValue(wb.name);
                       }}
-                      className="p-1.5 text-slate-400 hover:text-slate-700"
+                      className="p-1.5 text-[#6E685C] hover:text-[#1F2421]"
                     >
                       <Edit2 className="w-3.5 h-3.5" />
                     </button>
                     <button
                       type="button"
-                      title="Delete workbook"
+                      title="Delete folio"
                       onClick={() => void handleDelete(wb.id)}
-                      className="p-1.5 text-slate-400 hover:text-rose-600"
+                      className="p-1.5 text-[#6E685C] hover:text-[#9E3329]"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 </div>
 
-                <p className="text-xs text-slate-600 line-clamp-2">{wb.objective}</p>
+                <p className="font-folio italic text-xs text-[#4A4E47] line-clamp-2">
+                  {wb.objective}
+                </p>
 
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  <span className="text-[11px] font-semibold bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-full">
+                <div className="flex flex-wrap gap-1.5 pt-1 font-mono-atlas text-[11px]">
+                  <span className="bg-[#264E36]/12 text-[#264E36] border border-[#264E36]/25 px-2 py-0.5 font-semibold">
                     {wb.record_count} rows
                   </span>
-                  <span className="text-[11px] bg-slate-100 text-slate-600 px-2 py-0.5 rounded-full">
+                  <span className="bg-[#FFFDF8] text-[#6E685C] border border-[#D4CBB7] px-2 py-0.5">
                     {formatBytes(wb.file_size_bytes)}
                   </span>
                   {wb.domains.map((dom) => (
                     <span
                       key={dom}
-                      className="text-[11px] bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-full"
+                      className="bg-[#FFFDF8] text-[#B56E2B] border border-[#B56E2B]/35 px-2 py-0.5"
                     >
                       {dom}
                     </span>
@@ -371,20 +374,20 @@ export function WorkbooksTab({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 pt-3 border-t border-slate-100">
+              <div className="flex items-center gap-2 pt-3 border-t border-[#D4CBB7] font-mono-atlas text-xs">
                 <button
                   type="button"
                   onClick={() => onSelect(wb.id)}
-                  className="flex-1 rounded-lg border border-slate-300 hover:bg-slate-50 py-2 text-xs font-semibold text-slate-700"
+                  className="atlas-outline-btn flex-1 py-2 font-semibold"
                 >
-                  Open Spreadsheet View
+                  OPEN SPREADSHEET
                 </button>
                 <button
                   type="button"
                   onClick={() => void handleDownload(wb, "xlsx")}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white"
+                  className="atlas-btn inline-flex items-center gap-1.5 px-3.5 py-2 font-semibold"
                 >
-                  <Download className="w-3.5 h-3.5" /> .xlsx
+                  <Download className="w-3.5 h-3.5" /> .XLSX
                 </button>
               </div>
             </div>

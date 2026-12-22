@@ -39,7 +39,7 @@ export function TemplatesTab({ templates, onRefresh }: TemplatesTabProps) {
       setColumnsCsv("");
       await onRefresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save template.");
+      setError(err instanceof Error ? err.message : "Failed to save brief.");
     } finally {
       setSaving(false);
     }
@@ -58,27 +58,31 @@ export function TemplatesTab({ templates, onRefresh }: TemplatesTabProps) {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">Research Templates</h1>
-        <p className="text-sm text-slate-500 mt-1">
-          Optional personal shortcuts for instructions you run frequently — never
-          mandatory categories.
+      <div className="border-b-2 border-[#1F2421] pb-4">
+        <div className="font-mono-atlas text-xs uppercase tracking-[0.18em] text-[#B56E2B]">
+          Chapter IV · Optional Shortcuts
+        </div>
+        <h1 className="font-folio text-3xl font-bold text-[#1F2421] mt-1">
+          Field Briefs &amp; Templates
+        </h1>
+        <p className="font-folio italic text-sm text-[#4A4E47] mt-1">
+          Save natural-language objectives you reuse often — never mandatory categories.
         </p>
       </div>
 
-      {/* Create Template Form */}
+      {/* Create Brief Form */}
       <form
         onSubmit={handleCreate}
-        className="rounded-2xl bg-white border border-slate-200 p-5 shadow-xs space-y-4"
+        className="border border-[#1F2421] bg-[#FAF6EC] p-5 space-y-4"
       >
-        <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wide">
-          Save a Reusable Template
-        </h2>
+        <div className="font-mono-atlas text-xs font-bold uppercase tracking-wider text-[#264E36]">
+          Compose New Field Brief
+        </div>
 
         <div className="grid sm:grid-cols-2 gap-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Template Name
+            <label className="block font-mono-atlas text-[11px] uppercase text-[#4A4E47] mb-1">
+              Brief Title
             </label>
             <input
               type="text"
@@ -86,11 +90,11 @@ export function TemplatesTab({ templates, onRefresh }: TemplatesTabProps) {
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g., Supplier Technical Specs"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              className="atlas-input w-full px-3 py-2 text-sm"
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label className="block font-mono-atlas text-[11px] uppercase text-[#4A4E47] mb-1">
               Preferred Columns (Optional, comma-separated)
             </label>
             <input
@@ -98,14 +102,14 @@ export function TemplatesTab({ templates, onRefresh }: TemplatesTabProps) {
               value={columnsCsv}
               onChange={(e) => setColumnsCsv(e.target.value)}
               placeholder="Product Name, Code, Material, Price, Source URL"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              className="atlas-input w-full px-3 py-2 text-sm"
             />
           </div>
         </div>
 
         <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1">
-            Natural-Language Research Objective
+          <label className="block font-mono-atlas text-[11px] uppercase text-[#4A4E47] mb-1">
+            Natural-Language Objective
           </label>
           <textarea
             rows={3}
@@ -113,25 +117,25 @@ export function TemplatesTab({ templates, onRefresh }: TemplatesTabProps) {
             value={objective}
             onChange={(e) => setObjective(e.target.value)}
             placeholder="Find all [topic] on this website and collect their..."
-            className="w-full rounded-lg border border-slate-300 p-3 text-sm"
+            className="atlas-input w-full p-3 text-sm"
           />
         </div>
 
         <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1">
-            Notes (Optional)
+          <label className="block font-mono-atlas text-[11px] uppercase text-[#4A4E47] mb-1">
+            Field Notes (Optional)
           </label>
           <input
             type="text"
             value={description}
             onChange={(e) => setDescription(e.target.value)}
-            placeholder="Short note on when to reuse this prompt"
-            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            placeholder="Short note on when to reuse this brief"
+            className="atlas-input w-full px-3 py-2 text-sm"
           />
         </div>
 
         {error && (
-          <div className="rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs text-rose-700">
+          <div className="border border-[#9E3329]/40 bg-[#9E3329]/8 px-3 py-2 text-xs text-[#9E3329]">
             {error}
           </div>
         )}
@@ -139,18 +143,18 @@ export function TemplatesTab({ templates, onRefresh }: TemplatesTabProps) {
         <button
           type="submit"
           disabled={saving}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 px-4 py-2.5 text-sm font-semibold text-white"
+          className="atlas-btn inline-flex items-center gap-1.5 px-4 py-2.5 font-mono-atlas text-xs font-semibold uppercase"
         >
           <Plus className="w-4 h-4" />
-          {saving ? "Saving..." : "Save Template"}
+          {saving ? "Saving..." : "Save Field Brief"}
         </button>
       </form>
 
-      {/* Saved Templates Grid */}
+      {/* Saved Briefs Grid */}
       {templates.length === 0 ? (
-        <div className="rounded-2xl bg-white border border-slate-200 p-8 text-center text-sm text-slate-500">
-          <BookMarked className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-          No templates saved yet.
+        <div className="folio-inset p-8 text-center font-folio italic text-sm text-[#6E685C]">
+          <BookMarked className="w-7 h-7 text-[#9C9484] mx-auto mb-2" />
+          No field briefs saved yet.
         </div>
       ) : (
         <div className="grid md:grid-cols-2 gap-4">
@@ -161,51 +165,53 @@ export function TemplatesTab({ templates, onRefresh }: TemplatesTabProps) {
             return (
               <div
                 key={tpl.id}
-                className="rounded-2xl bg-white border border-slate-200 p-5 shadow-xs space-y-3"
+                className="folio-card p-5 space-y-3 shadow-[3px_3px_0px_#E5DEC9]"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <div className="text-base font-bold text-slate-900">{tpl.name}</div>
+                    <div className="font-folio text-lg font-bold text-[#1F2421]">
+                      {tpl.name}
+                    </div>
                     {tpl.description && (
-                      <div className="text-xs text-slate-500">{tpl.description}</div>
+                      <div className="text-xs text-[#6E685C]">{tpl.description}</div>
                     )}
                   </div>
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
                       onClick={() => void handleCopy(tpl)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 hover:bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700"
+                      className="atlas-outline-btn inline-flex items-center gap-1 px-2.5 py-1 font-mono-atlas text-[11px]"
                     >
                       {copiedId === tpl.id ? (
                         <>
-                          <Check className="w-3.5 h-3.5 text-emerald-600" /> Copied
+                          <Check className="w-3 h-3 text-[#264E36]" /> Copied
                         </>
                       ) : (
                         <>
-                          <Copy className="w-3.5 h-3.5" /> Copy Prompt
+                          <Copy className="w-3 h-3" /> Copy
                         </>
                       )}
                     </button>
                     <button
                       type="button"
                       onClick={() => void handleDelete(tpl.id)}
-                      className="p-1.5 text-slate-400 hover:text-rose-600"
+                      className="p-1.5 text-[#6E685C] hover:text-[#9E3329]"
                     >
-                      <Trash2 className="w-4 h-4" />
+                      <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 </div>
 
-                <p className="text-xs text-slate-700 bg-slate-50 rounded-lg p-3 border border-slate-100">
+                <p className="font-folio italic text-xs text-[#1F2421] bg-[#F6F1E6] p-3 border border-[#DDD5C3] leading-relaxed">
                   {tpl.objective_template}
                 </p>
 
                 {cols.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="flex flex-wrap gap-1.5 font-mono-atlas text-[11px]">
                     {cols.map((c) => (
                       <span
                         key={c}
-                        className="text-[11px] bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-full"
+                        className="bg-[#264E36]/10 text-[#264E36] border border-[#264E36]/20 px-2 py-0.5"
                       >
                         {c}
                       </span>
