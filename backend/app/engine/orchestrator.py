@@ -44,6 +44,8 @@ class _TaskRuntime:
     listing_previews: dict[str, dict[str, Any]] = field(default_factory=dict)
     search_submitted: bool = False
     scroll_attempts: int = 0
+    pending_paginate_handle: str | None = None
+    paginate_clicks: int = 0
 
 
 class ResearchOrchestrator:
@@ -449,7 +451,7 @@ class ResearchOrchestrator:
                         status="queued",
                     )
 
-            # Enqueue next pagination page at the end of the queue
+            # Enqueue next pagination page (link URL) or remember JS "Load More" button handle
             if evaluation.pagination_url:
                 next_page_url = canonicalize_url(evaluation.pagination_url, base_url=page.url)
                 if (
@@ -467,6 +469,21 @@ class ResearchOrchestrator:
                         status="queued",
                         relevance_reason="Next pagination result page.",
                     )
+            elif evaluation.pagination_handle and rt.paginate_clicks < 15:
+                rt.pending_paginate_handle = evaluation.pagination_handle
+
+            # If button-based "Load More" exists and no new links remain queued, click it
+            if rt.pending_paginate_handle and not rt.url_queue:
+                handle_to_click = rt.pending_paginate_handle
+                rt.pending_paginate_handle = None
+                rt.paginate_clicks += 1
+                state.stats.queued_pages = 0
+                self._sync_history(state)
+                return state, NextAction(
+                    action_type="paginate",
+                    target_handle=handle_to_click,
+                    reason="Clicking Load More / Next button to reveal additional listings.",
+                )
 
             # If infinite scroll exists and no new links were queued yet, allow controlled scrolling
             if page.has_infinite_scroll and not rt.url_queue and rt.scroll_attempts < 3:
@@ -612,6 +629,16 @@ class ResearchOrchestrator:
                 action_type="navigate",
                 target_url=next_url,
                 reason=f"Visiting queued page ({len(rt.url_queue)} remaining in queue).",
+            )
+
+        if rt.pending_paginate_handle and rt.paginate_clicks < 15:
+            handle_to_click = rt.pending_paginate_handle
+            rt.pending_paginate_handle = None
+            rt.paginate_clicks += 1
+            return NextAction(
+                action_type="paginate",
+                target_handle=handle_to_click,
+                reason="Clicking Load More / Next button to fetch additional results.",
             )
 
         state.status = "completed"

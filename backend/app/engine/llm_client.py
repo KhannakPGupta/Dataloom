@@ -3,7 +3,8 @@
 from abc import ABC, abstractmethod
 import json
 import re
-from typing import Any, Literal
+import time
+from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, Field
 
@@ -90,14 +91,64 @@ class LLMClient(ABC):
 # =====================================================================
 
 
+class _GeminiKV(BaseModel):
+    """Gemini-safe key/value pair (avoids unsupported dict[str, Any] response_schema)."""
+
+    key: str
+    value: str | None = None
+
+
+class _GeminiListingPreview(BaseModel):
+    url: str
+    fields: list[_GeminiKV] = Field(default_factory=list)
+
+
+class _GeminiPageEvaluation(BaseModel):
+    page_kind: PageKind
+    is_relevant: bool
+    reason: str
+    relevant_urls: list[str] = Field(default_factory=list)
+    skipped_links: list[SkippedLink] = Field(default_factory=list)
+    listing_previews: list[_GeminiListingPreview] = Field(default_factory=list)
+    pagination_url: str | None = None
+    pagination_handle: str | None = None
+
+
+class _GeminiExtractionResult(BaseModel):
+    is_relevant: bool
+    reason: str
+    fields: list[_GeminiKV] = Field(default_factory=list)
+
+
+def _extract_retry_delay_seconds(err_msg: str, attempt: int) -> float:
+    """Parse Gemini's suggested retry delay or fall back to exponential backoff."""
+    match = re.search(r"retry(?:Delay| in)\s*[:=]?\s*['\"]?(\d+(?:\.\d+)?)s?", err_msg, re.I)
+    if match:
+        return max(1.0, min(float(match.group(1)) + 0.5, 30.0))
+    return float(min(2 * (2**attempt), 20))
+
+
 class GeminiLLMClient(LLMClient):
     """Live AI client powered by Google Gemini (`google-genai`) structured outputs."""
 
-    def __init__(self, *, api_key: str, model: str = "gemini-2.5-flash") -> None:
-        from google import genai  # lazy import so mock mode works with zero SDK overhead
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model: str = "gemini-2.5-flash",
+        genai_client: Any | None = None,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        max_retries: int = 4,
+    ) -> None:
+        if genai_client is not None:
+            self._client = genai_client
+        else:
+            from google import genai  # lazy import so mock mode works with zero SDK overhead
 
-        self._client = genai.Client(api_key=api_key)
+            self._client = genai.Client(api_key=api_key)
         self._model = model
+        self._sleep = sleep_fn
+        self._max_retries = max_retries
 
     @property
     def provider_name(self) -> Literal["mock", "gemini"]:
@@ -112,19 +163,35 @@ class GeminiLLMClient(LLMClient):
     ) -> Any:
         from google.genai import types
 
-        response = self._client.models.generate_content(
-            model=self._model,
-            contents=json.dumps(user_payload, ensure_ascii=False),
-            config=types.GenerateContentConfig(
-                system_instruction=system_instruction,
-                temperature=0.1,
-                response_mime_type="application/json",
-                response_schema=response_model,
-            ),
-        )
-        if getattr(response, "parsed", None) is not None:
-            return response.parsed
-        return response_model.model_validate_json(response.text or "{}")
+        last_exc: Exception | None = None
+        for attempt in range(self._max_retries):
+            try:
+                response = self._client.models.generate_content(
+                    model=self._model,
+                    contents=json.dumps(user_payload, ensure_ascii=False),
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_instruction,
+                        temperature=0.1,
+                        response_mime_type="application/json",
+                        response_schema=response_model,
+                    ),
+                )
+                if getattr(response, "parsed", None) is not None:
+                    return response.parsed
+                return response_model.model_validate_json(response.text or "{}")
+            except Exception as exc:
+                last_exc = exc
+                msg = str(exc).lower()
+                is_transient = any(
+                    tok in msg
+                    for tok in ("429", "resource_exhausted", "quota", "rate limit", "503", "unavailable")
+                )
+                if not is_transient or attempt >= self._max_retries - 1:
+                    raise
+                self._sleep(_extract_retry_delay_seconds(str(exc), attempt))
+
+        assert last_exc is not None
+        raise last_exc
 
     def plan_research(
         self, objective: str, snapshot: PageSnapshot
@@ -134,9 +201,13 @@ class GeminiLLMClient(LLMClient):
             "Given a user's natural-language objective and a compact website snapshot, "
             "create (1) a concise ResearchPlan explaining how to discover relevant records "
             "on this site, and (2) a dynamic DatasetSchema with well-typed columns "
-            "matching what the user asked for. Always include a primary name/title column "
-            "and a 'source_url' column of type 'url'. Never invent domain assumptions not "
-            "grounded in the user's objective."
+            "matching what the user asked for. "
+            "IMPORTANT: If the user is ALREADY on a listing, category, or search-results page "
+            "containing matching candidate links, set strategy='direct_listing' so Dataloom "
+            "collects immediately without forcing an unnecessary site search. "
+            "Use strategy='site_search' when starting on a homepage with a search bar. "
+            "Always include a primary name/title column and a 'source_url' column of type 'url'. "
+            "Never invent domain assumptions not grounded in the user's objective."
         )
         payload = {
             "objective": objective,
@@ -144,10 +215,11 @@ class GeminiLLMClient(LLMClient):
                 "domain": snapshot.domain,
                 "url": snapshot.url,
                 "title": snapshot.title,
+                "page_hint": snapshot.page_hint,
                 "has_search_bar": bool(snapshot.search_inputs),
                 "search_inputs": [s.model_dump() for s in snapshot.search_inputs[:5]],
-                "navigation_links": [n.model_dump() for n in snapshot.navigation_links[:20]],
-                "candidate_links": [c.model_dump() for c in snapshot.candidate_links[:20]],
+                "navigation_links": [n.model_dump() for n in snapshot.navigation_links[:25]],
+                "candidate_links": [c.model_dump() for c in snapshot.candidate_links[:30]],
             },
         }
         result: PlanAndSchemaOutput = self._generate_structured(
@@ -167,7 +239,8 @@ class GeminiLLMClient(LLMClient):
             "Identify ONLY candidate links that directly match the user's objective — "
             "explicitly skip unrelated items or sidebar recommendations. "
             "If this is a listing page, extract any partial preview fields visible in the cards "
-            "into listing_previews so they can later be merged with detail pages."
+            "into listing_previews as key/value pairs (e.g., key='__title__', key='__price__'). "
+            "If pagination exists, provide pagination_url (for links) or pagination_handle (for Load More buttons)."
         )
         payload = {
             "objective": objective,
@@ -176,15 +249,31 @@ class GeminiLLMClient(LLMClient):
                 "url": snapshot.url,
                 "title": snapshot.title,
                 "page_hint": snapshot.page_hint,
-                "candidate_links": [c.model_dump() for c in snapshot.candidate_links[:40]],
+                "candidate_links": [c.model_dump() for c in snapshot.candidate_links[:60]],
                 "pagination_controls": [p.model_dump() for p in snapshot.pagination_controls[:10]],
-                "main_text_preview": snapshot.main_text[:3500],
+                "main_text_preview": snapshot.main_text[:4500],
             },
         }
-        return self._generate_structured(
+        raw: _GeminiPageEvaluation = self._generate_structured(
             system_instruction=system_prompt,
             user_payload=payload,
-            response_model=PageEvaluation,
+            response_model=_GeminiPageEvaluation,
+        )
+        return PageEvaluation(
+            page_kind=raw.page_kind,
+            is_relevant=raw.is_relevant,
+            reason=raw.reason,
+            relevant_urls=raw.relevant_urls,
+            skipped_links=raw.skipped_links,
+            listing_previews=[
+                ListingPreview(
+                    url=lp.url,
+                    fields={kv.key: kv.value for kv in lp.fields if kv.value is not None},
+                )
+                for lp in raw.listing_previews
+            ],
+            pagination_url=raw.pagination_url,
+            pagination_handle=raw.pagination_handle,
         )
 
     def extract_record(
@@ -194,9 +283,10 @@ class GeminiLLMClient(LLMClient):
             "You are Dataloom's strict structured data extractor. "
             "First confirm whether this page genuinely matches the user's objective "
             "(reject pages that only mention the topic in a sidebar/recommendation). "
-            "Extract ONLY fields explicitly present in the provided page content using "
-            "the exact column keys from schema.columns. NEVER invent, guess, or fabricate "
-            "missing information — return null for any unavailable field."
+            "Return one {key, value} entry in `fields` for EVERY column key in `columns`. "
+            "For list-type columns, join list items with newlines ('\\n'). "
+            "Extract ONLY facts explicitly present in the provided page content or structured_blocks. "
+            "NEVER invent, guess, or fabricate missing information — set value=null for unavailable fields."
         )
         payload = {
             "objective": objective,
@@ -208,10 +298,16 @@ class GeminiLLMClient(LLMClient):
                 "main_text": snapshot.main_text[:20000],
             },
         }
-        return self._generate_structured(
+        raw: _GeminiExtractionResult = self._generate_structured(
             system_instruction=system_prompt,
             user_payload=payload,
-            response_model=ExtractionResult,
+            response_model=_GeminiExtractionResult,
+        )
+        fields_dict: dict[str, Any] = {kv.key: kv.value for kv in raw.fields}
+        return ExtractionResult(
+            is_relevant=raw.is_relevant,
+            reason=raw.reason,
+            fields=fields_dict,
         )
 
 
@@ -479,8 +575,19 @@ class MockLLMClient(LLMClient):
 
         search_query = " ".join(keywords[:3]) if keywords else target_entity
         has_search = bool(snapshot.search_inputs)
+        # If the user already opened a listing/search page with matching items, harvest directly!
+        already_on_listing = snapshot.page_hint in ("listing", "search") and bool(
+            snapshot.candidate_links
+        )
         strategy: Literal["site_search", "category_navigation", "direct_listing", "single_page"]
-        if has_search:
+        if already_on_listing:
+            strategy = "direct_listing"
+            discovery_step = ResearchStepPlan(
+                step_number=1,
+                action="inspect_listing",
+                description="Inspect matching items listed directly on the current page.",
+            )
+        elif has_search:
             strategy = "site_search"
             discovery_step = ResearchStepPlan(
                 step_number=1,
@@ -587,12 +694,15 @@ class MockLLMClient(LLMClient):
                     )
                 )
 
-        # Pagination detection
+        # Pagination detection (both link hrefs and JS "Load More" buttons)
         pagination_url = None
         pagination_handle = None
         for ctrl in snapshot.pagination_controls:
             label = f"{ctrl.text} {ctrl.aria_label or ''}".lower()
-            if any(tok in label for tok in ("next", "more", "page 2", "page 3", "›", "»")):
+            if any(
+                tok in label
+                for tok in ("next", "more", "show more", "load more", "page 2", "page 3", "›", "»")
+            ):
                 pagination_url = ctrl.href
                 pagination_handle = ctrl.handle
                 break
