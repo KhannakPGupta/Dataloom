@@ -1,12 +1,11 @@
-"""Stateful autonomous website research orchestrator (Steps 1-8 of Dataloom's pipeline)."""
+"""Stateless ephemeral autonomous website research orchestrator (zero persistent storage)."""
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
 
 from app.config import Settings
-from app.db.repository import SQLRepository
 from app.engine.llm_client import LLMClient
 from app.engine.normalizer import (
     canonicalize_url,
@@ -14,8 +13,6 @@ from app.engine.normalizer import (
     merge_and_validate_record,
     same_domain,
 )
-from app.export.exporters import read_records_from_xlsx
-from app.models.db import AuthenticatedUser
 from app.models.research import (
     AIDisclosure,
     DatasetSchema,
@@ -34,10 +31,11 @@ def _utcnow() -> datetime:
 
 @dataclass
 class _TaskRuntime:
-    """In-memory runtime queues for an active ephemeral research task."""
+    """In-memory runtime state for one ephemeral research run (wiped after export)."""
 
     state: TaskSessionState
     initial_page: PageSnapshot
+    llm: LLMClient
     url_queue: list[str] = field(default_factory=list)
     visited_canonicals: set[str] = field(default_factory=set)
     queued_canonicals: set[str] = field(default_factory=set)
@@ -46,6 +44,7 @@ class _TaskRuntime:
     scroll_attempts: int = 0
     pending_paginate_handle: str | None = None
     paginate_clicks: int = 0
+    last_touched: datetime = field(default_factory=_utcnow)
 
 
 class ResearchOrchestrator:
@@ -56,15 +55,15 @@ class ResearchOrchestrator:
         *,
         settings: Settings,
         llm_client: LLMClient,
-        repository: SQLRepository,
     ) -> None:
         self._settings = settings
         self._llm = llm_client
-        self._repo = repository
         self._sessions: dict[str, _TaskRuntime] = {}
 
-    def _build_disclosure(self) -> AIDisclosure:
-        if self._llm.is_mock:
+    def _build_disclosure(
+        self, llm: LLMClient, *, using_custom_key: bool = False
+    ) -> AIDisclosure:
+        if llm.is_mock:
             return AIDisclosure(
                 provider="mock",
                 is_mock_mode=True,
@@ -74,126 +73,78 @@ class ResearchOrchestrator:
                     "No webpage content is sent to external AI APIs."
                 ),
             )
+        key_note = " using your own Gemini key" if using_custom_key else ""
         return AIDisclosure(
             provider="gemini",
             is_mock_mode=False,
             external_ai_used=True,
             message=(
                 f"Sanitized text snippets from visited pages are sent to Google Gemini "
-                f"({self._settings.gemini_model}) to plan navigation and extract requested fields."
+                f"({self._settings.gemini_model}){key_note}. Nothing is stored after download."
             ),
         )
 
-    def _get_runtime(self, user: AuthenticatedUser, task_id: str) -> _TaskRuntime | None:
-        rt = self._sessions.get(task_id)
-        if rt is None or rt.state.user_id != user.id:
-            return None
-        return rt
+    def _purge_expired_sessions(self) -> None:
+        """Automatically forget idle sessions from RAM after SESSION_TTL_MINUTES."""
+        ttl = timedelta(minutes=max(1, self._settings.session_ttl_minutes))
+        cutoff = _utcnow() - ttl
+        expired_ids = [
+            tid for tid, rt in self._sessions.items() if rt.last_touched < cutoff
+        ]
+        for tid in expired_ids:
+            self._sessions.pop(tid, None)
 
-    def _sync_history(self, state: TaskSessionState) -> None:
-        """Persist only lightweight task summary metadata (no heavy extracted rows)."""
-        error_summary = "; ".join(state.errors[-3:]) if state.errors else None
-        self._repo.upsert_history_summary(
-            task_id=state.id,
-            user_id=state.user_id,
-            domain=state.domain,
-            start_url=state.start_url,
-            objective=state.objective,
-            status=state.status,
-            pages_visited=state.stats.pages_visited,
-            records_extracted=state.stats.records_extracted,
-            error_summary=error_summary,
-            completed_at=state.completed_at,
-        )
+    def _get_runtime(self, task_id: str) -> _TaskRuntime | None:
+        rt = self._sessions.get(task_id)
+        if rt is not None:
+            rt.last_touched = _utcnow()
+        return rt
 
     # --- 1. Planning & User Schema Customization ---
 
     def create_plan(
         self,
         *,
-        user: AuthenticatedUser,
         objective: str,
         initial_page: PageSnapshot,
         limits: TaskLimits | None = None,
-        continue_workbook_id: str | None = None,
+        llm_override: LLMClient | None = None,
     ) -> TaskSessionState:
-        plan_output = self._llm.plan_research(objective, initial_page)
+        self._purge_expired_sessions()
+        active_llm = llm_override or self._llm
+        plan_output = active_llm.plan_research(objective, initial_page)
         effective_limits = limits or TaskLimits()
-
-        schema_def = plan_output.schema_def
-        seeded_records: list[ExtractedRecord] = []
-        notice: str | None = None
-
-        if continue_workbook_id:
-            loaded = self._repo.get_workbook_with_bytes(user, continue_workbook_id)
-            if loaded is None:
-                raise LookupError("Saved workbook not found.")
-            wb_meta, wb_bytes = loaded
-            if wb_meta.schema_def:
-                schema_def = DatasetSchema.model_validate(wb_meta.schema_def)
-            seeded_records = read_records_from_xlsx(wb_bytes, schema_def)
-            notice = (
-                f"Continuing in saved workbook '{wb_meta.filename}' "
-                f"({len(seeded_records)} existing record(s) loaded for merging & deduplication)."
-            )
 
         domain = initial_page.domain or extract_domain(initial_page.url)
         state = TaskSessionState(
             id=str(uuid4()),
-            user_id=user.id,
             objective=objective.strip(),
             domain=domain,
             start_url=initial_page.url,
             current_url=initial_page.url,
             status="awaiting_approval",
             research_plan=plan_output.plan,
-            schema_def=schema_def,
+            schema_def=plan_output.schema_def,
             limits=effective_limits,
-            ai_disclosure=self._build_disclosure(),
-            records=seeded_records,
-            notice=notice,
-            continue_workbook_id=continue_workbook_id,
+            ai_disclosure=self._build_disclosure(
+                active_llm, using_custom_key=llm_override is not None
+            ),
         )
-        state.stats.records_extracted = len(seeded_records)
-        self._sessions[state.id] = _TaskRuntime(state=state, initial_page=initial_page)
-        self._sync_history(state)
+        self._sessions[state.id] = _TaskRuntime(
+            state=state,
+            initial_page=initial_page,
+            llm=active_llm,
+        )
         return state
-
-    def record_export(
-        self,
-        *,
-        user: AuthenticatedUser,
-        task_id: str,
-        filename: str,
-    ) -> None:
-        """Record exported filename in lightweight research history metadata."""
-        rt = self._get_runtime(user, task_id)
-        if rt is None:
-            return
-        state = rt.state
-        self._repo.upsert_history_summary(
-            task_id=state.id,
-            user_id=state.user_id,
-            domain=state.domain,
-            start_url=state.start_url,
-            objective=state.objective,
-            status=state.status,
-            pages_visited=state.stats.pages_visited,
-            records_extracted=state.stats.records_extracted,
-            export_filename=filename,
-            error_summary="; ".join(state.errors[-3:]) if state.errors else None,
-            completed_at=state.completed_at,
-        )
 
     def update_config(
         self,
         *,
-        user: AuthenticatedUser,
         task_id: str,
         schema_def: DatasetSchema | None = None,
         limits: TaskLimits | None = None,
     ) -> TaskSessionState | None:
-        rt = self._get_runtime(user, task_id)
+        rt = self._get_runtime(task_id)
         if rt is None:
             return None
         if schema_def is not None:
@@ -204,17 +155,14 @@ class ResearchOrchestrator:
 
     # --- 2. Execution Controls (Start / Pause / Resume / Stop / Retry) ---
 
-    def start_task(
-        self, user: AuthenticatedUser, task_id: str
-    ) -> tuple[TaskSessionState, NextAction] | None:
-        rt = self._get_runtime(user, task_id)
+    def start_task(self, task_id: str) -> tuple[TaskSessionState, NextAction] | None:
+        rt = self._get_runtime(task_id)
         if rt is None:
             return None
 
         rt.state.status = "running"
         rt.state.started_at = rt.state.started_at or _utcnow()
         rt.state.notice = None
-        self._sync_history(rt.state)
 
         # Decide initial action using the analyzed start page
         if (
@@ -234,43 +182,40 @@ class ResearchOrchestrator:
             )
 
         # Otherwise immediately evaluate the initial page as step 1
-        return self.process_step(user=user, task_id=task_id, page=rt.initial_page)
+        return self.process_step(task_id=task_id, page=rt.initial_page)
 
-    def pause_task(self, user: AuthenticatedUser, task_id: str) -> TaskSessionState | None:
-        rt = self._get_runtime(user, task_id)
+    def pause_task(self, task_id: str) -> TaskSessionState | None:
+        rt = self._get_runtime(task_id)
         if rt is None:
             return None
         if rt.state.status == "running":
             rt.state.status = "paused"
             rt.state.notice = "Research paused by user."
-            self._sync_history(rt.state)
         return rt.state
 
-    def resume_task(
-        self, user: AuthenticatedUser, task_id: str
-    ) -> tuple[TaskSessionState, NextAction] | None:
-        rt = self._get_runtime(user, task_id)
+    def resume_task(self, task_id: str) -> tuple[TaskSessionState, NextAction] | None:
+        rt = self._get_runtime(task_id)
         if rt is None:
             return None
         rt.state.status = "running"
         rt.state.notice = None
-        self._sync_history(rt.state)
         return rt.state, self._decide_next_action(rt)
 
-    def stop_task(self, user: AuthenticatedUser, task_id: str) -> TaskSessionState | None:
-        rt = self._get_runtime(user, task_id)
+    def stop_task(self, task_id: str) -> TaskSessionState | None:
+        rt = self._get_runtime(task_id)
         if rt is None:
             return None
         rt.state.status = "stopped"
         rt.state.completed_at = _utcnow()
-        rt.state.notice = "Research stopped by user. Collected records remain ready for export."
-        self._sync_history(rt.state)
+        rt.state.notice = (
+            "Research stopped by user. Collected records remain ready for export."
+        )
         return rt.state
 
     def retry_failed_pages(
-        self, user: AuthenticatedUser, task_id: str
+        self, task_id: str
     ) -> tuple[TaskSessionState, NextAction] | None:
-        rt = self._get_runtime(user, task_id)
+        rt = self._get_runtime(task_id)
         if rt is None:
             return None
 
@@ -286,13 +231,14 @@ class ResearchOrchestrator:
                     rt.queued_canonicals.add(log.canonical_url)
                 requeued += 1
 
-        rt.state.stats.pages_failed = sum(1 for p in rt.state.pages if p.status == "failed")
+        rt.state.stats.pages_failed = sum(
+            1 for p in rt.state.pages if p.status == "failed"
+        )
         rt.state.stats.queued_pages = len(rt.url_queue)
         if requeued > 0:
             rt.state.status = "running"
             rt.state.completed_at = None
             rt.state.notice = f"Requeued {requeued} failed page(s) for retry."
-            self._sync_history(rt.state)
         return rt.state, self._decide_next_action(rt)
 
     # --- 3. Core Multi-Page Research Step ---
@@ -300,13 +246,12 @@ class ResearchOrchestrator:
     def process_step(
         self,
         *,
-        user: AuthenticatedUser,
         task_id: str,
         page: PageSnapshot | None = None,
         page_error: str | None = None,
         failed_url: str | None = None,
     ) -> tuple[TaskSessionState, NextAction] | None:
-        rt = self._get_runtime(user, task_id)
+        rt = self._get_runtime(task_id)
         if rt is None:
             return None
 
@@ -331,8 +276,9 @@ class ResearchOrchestrator:
                 error_message=page_error,
             )
             state.errors.append(f"{err_url}: {page_error}")
-            state.stats.pages_failed = sum(1 for p in state.pages if p.status == "failed")
-            self._sync_history(state)
+            state.stats.pages_failed = sum(
+                1 for p in state.pages if p.status == "failed"
+            )
             return state, self._decide_next_action(rt)
 
         if page is None:
@@ -361,13 +307,14 @@ class ResearchOrchestrator:
                 status="blocked",
                 error_message=msg,
             )
-            self._sync_history(state)
             return state, NextAction(action_type="pause_for_user", reason=msg)
 
-        # Check time and page limits BEFORE processing more pages
+        # Check optional time/page limits (unlimited by default)
         if self._is_budget_exhausted(rt):
             state.stats.limit_reached = True
-            state.stats.more_results_may_exist = bool(rt.url_queue) or bool(page.pagination_controls)
+            state.stats.more_results_may_exist = bool(rt.url_queue) or bool(
+                page.pagination_controls
+            )
             state.status = "completed"
             state.completed_at = _utcnow()
             state.notice = (
@@ -379,7 +326,6 @@ class ResearchOrchestrator:
                     else "All discovered pages were processed."
                 )
             )
-            self._sync_history(state)
             return state, NextAction(action_type="finish", reason=state.notice)
 
         # Mark current page visited
@@ -387,7 +333,7 @@ class ResearchOrchestrator:
         rt.queued_canonicals.discard(canonical)
         state.stats.pages_visited += 1
 
-        evaluation = self._llm.evaluate_page(state.objective, state.research_plan, page)
+        evaluation = rt.llm.evaluate_page(state.objective, state.research_plan, page)
 
         if not evaluation.is_relevant:
             state.stats.pages_skipped += 1
@@ -399,7 +345,6 @@ class ResearchOrchestrator:
                 status="skipped",
                 relevance_reason=evaluation.reason,
             )
-            self._sync_history(state)
             return state, self._decide_next_action(rt)
 
         # Listing / Search / Home page -> queue relevant same-domain detail links & pagination
@@ -439,7 +384,10 @@ class ResearchOrchestrator:
                 full_url = canonicalize_url(raw_url, base_url=page.url)
                 if not same_domain(full_url, state.domain):
                     continue
-                if full_url not in rt.visited_canonicals and full_url not in rt.queued_canonicals:
+                if (
+                    full_url not in rt.visited_canonicals
+                    and full_url not in rt.queued_canonicals
+                ):
                     rt.url_queue.append(full_url)
                     rt.queued_canonicals.add(full_url)
                     state.stats.relevant_found += 1
@@ -453,7 +401,9 @@ class ResearchOrchestrator:
 
             # Enqueue next pagination page (link URL) or remember JS "Load More" button handle
             if evaluation.pagination_url:
-                next_page_url = canonicalize_url(evaluation.pagination_url, base_url=page.url)
+                next_page_url = canonicalize_url(
+                    evaluation.pagination_url, base_url=page.url
+                )
                 if (
                     same_domain(next_page_url, state.domain)
                     and next_page_url not in rt.visited_canonicals
@@ -469,7 +419,7 @@ class ResearchOrchestrator:
                         status="queued",
                         relevance_reason="Next pagination result page.",
                     )
-            elif evaluation.pagination_handle and rt.paginate_clicks < 15:
+            elif evaluation.pagination_handle and rt.paginate_clicks < 50:
                 rt.pending_paginate_handle = evaluation.pagination_handle
 
             # If button-based "Load More" exists and no new links remain queued, click it
@@ -478,7 +428,6 @@ class ResearchOrchestrator:
                 rt.pending_paginate_handle = None
                 rt.paginate_clicks += 1
                 state.stats.queued_pages = 0
-                self._sync_history(state)
                 return state, NextAction(
                     action_type="paginate",
                     target_handle=handle_to_click,
@@ -486,7 +435,7 @@ class ResearchOrchestrator:
                 )
 
             # If infinite scroll exists and no new links were queued yet, allow controlled scrolling
-            if page.has_infinite_scroll and not rt.url_queue and rt.scroll_attempts < 3:
+            if page.has_infinite_scroll and not rt.url_queue and rt.scroll_attempts < 5:
                 rt.scroll_attempts += 1
                 state.stats.queued_pages = len(rt.url_queue)
                 return state, NextAction(
@@ -495,11 +444,10 @@ class ResearchOrchestrator:
                 )
 
             state.stats.queued_pages = len(rt.url_queue)
-            self._sync_history(state)
             return state, self._decide_next_action(rt)
 
         # Detail page -> extract structured fields, merge with listing preview, and deduplicate
-        extraction = self._llm.extract_record(state.objective, state.schema_def, page)
+        extraction = rt.llm.extract_record(state.objective, state.schema_def, page)
         if not extraction.is_relevant:
             state.stats.pages_skipped += 1
             self._record_page_log(
@@ -510,7 +458,6 @@ class ResearchOrchestrator:
                 status="skipped",
                 relevance_reason=extraction.reason,
             )
-            self._sync_history(state)
             return state, self._decide_next_action(rt)
 
         # Combine listing preview fields (if any) with detail page fields
@@ -530,24 +477,22 @@ class ResearchOrchestrator:
         )
         state.stats.records_extracted = len(state.records)
         state.stats.queued_pages = len(rt.url_queue)
-        self._sync_history(state)
         return state, self._decide_next_action(rt)
 
-    # --- 4. Record Inspection & User Editing Before Export ---
+    # --- 4. Record Inspection, User Editing & Zero-Storage Wipe ---
 
-    def get_task(self, user: AuthenticatedUser, task_id: str) -> TaskSessionState | None:
-        rt = self._get_runtime(user, task_id)
+    def get_task(self, task_id: str) -> TaskSessionState | None:
+        rt = self._get_runtime(task_id)
         return rt.state if rt is not None else None
 
     def update_record(
         self,
         *,
-        user: AuthenticatedUser,
         task_id: str,
         record_id: str,
         patch_data: dict[str, Any],
     ) -> ExtractedRecord | None:
-        rt = self._get_runtime(user, task_id)
+        rt = self._get_runtime(task_id)
         if rt is None:
             return None
         for idx, rec in enumerate(rt.state.records):
@@ -555,7 +500,9 @@ class ResearchOrchestrator:
                 merged = merge_and_validate_record(
                     existing=rec,
                     new_raw_fields=patch_data,
-                    source_url=rec.source_urls[0] if rec.source_urls else rt.state.start_url,
+                    source_url=rec.source_urls[0]
+                    if rec.source_urls
+                    else rt.state.start_url,
                     schema=rt.state.schema_def,
                     sheet_name=rec.sheet_name,
                 )
@@ -563,10 +510,8 @@ class ResearchOrchestrator:
                 return merged
         return None
 
-    def delete_record(
-        self, *, user: AuthenticatedUser, task_id: str, record_id: str
-    ) -> bool:
-        rt = self._get_runtime(user, task_id)
+    def delete_record(self, *, task_id: str, record_id: str) -> bool:
+        rt = self._get_runtime(task_id)
         if rt is None:
             return False
         before = len(rt.state.records)
@@ -576,11 +521,15 @@ class ResearchOrchestrator:
             return True
         return False
 
-    def clear_task_session(self, user: AuthenticatedUser, task_id: str) -> bool:
-        rt = self._get_runtime(user, task_id)
+    def clear_task_session(self, task_id: str) -> bool:
+        """Immediately forget all prompts, URLs, and extracted records for this session."""
+        rt = self._sessions.pop(task_id, None)
         if rt is None:
             return False
-        del self._sessions[task_id]
+        rt.state.records.clear()
+        rt.state.pages.clear()
+        rt.url_queue.clear()
+        rt.listing_previews.clear()
         return True
 
     # --- Internal Helpers ---
@@ -616,7 +565,6 @@ class ResearchOrchestrator:
                     else ""
                 )
             ).strip()
-            self._sync_history(state)
             return NextAction(action_type="finish", reason=state.notice)
 
         while rt.url_queue:
@@ -631,7 +579,7 @@ class ResearchOrchestrator:
                 reason=f"Visiting queued page ({len(rt.url_queue)} remaining in queue).",
             )
 
-        if rt.pending_paginate_handle and rt.paginate_clicks < 15:
+        if rt.pending_paginate_handle and rt.paginate_clicks < 50:
             handle_to_click = rt.pending_paginate_handle
             rt.pending_paginate_handle = None
             rt.paginate_clicks += 1
@@ -644,7 +592,6 @@ class ResearchOrchestrator:
         state.status = "completed"
         state.completed_at = _utcnow()
         state.stats.queued_pages = 0
-        self._sync_history(state)
         return NextAction(
             action_type="finish",
             reason=(
@@ -662,7 +609,9 @@ class ResearchOrchestrator:
             if k == "__title__" and schema.columns:
                 mapped[schema.columns[0].key] = v
             elif k == "__price__":
-                price_col = next((c for c in schema.columns if c.type == "currency"), None)
+                price_col = next(
+                    (c for c in schema.columns if c.type == "currency"), None
+                )
                 if price_col is not None:
                     mapped[price_col.key] = v
             else:

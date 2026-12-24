@@ -1,10 +1,10 @@
-"""Authenticated API routes for Dataloom's autonomous website research engine."""
+"""Stateless zero-storage API routes for Dataloom's autonomous website research engine."""
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import Response
 
-from app.auth import get_current_user
-from app.db.repository import SQLRepository, get_repository
+from app.config import Settings
+from app.engine.llm_client import build_llm_client
 from app.engine.orchestrator import ResearchOrchestrator
 from app.export.exporters import (
     ExportFormat,
@@ -13,7 +13,6 @@ from app.export.exporters import (
     build_json_bytes,
     build_xlsx_bytes,
 )
-from app.models.db import AuthenticatedUser, ResearchHistoryEntry
 from app.models.research import (
     ExtractedRecord,
     PlanResearchRequest,
@@ -23,6 +22,7 @@ from app.models.research import (
     TaskSessionState,
     UpdateTaskConfigRequest,
 )
+from app.rate_limit import InMemoryRateLimiter
 
 router = APIRouter(prefix="/api/v1/research", tags=["research"])
 
@@ -31,62 +31,68 @@ def get_orchestrator(request: Request) -> ResearchOrchestrator:
     return request.app.state.orchestrator
 
 
-@router.get("/history", response_model=list[ResearchHistoryEntry])
-def list_research_history(
-    user: AuthenticatedUser = Depends(get_current_user),
-    repo: SQLRepository = Depends(get_repository),
-) -> list[ResearchHistoryEntry]:
-    """Return lightweight metadata summaries of the user's past research runs."""
-    return repo.list_history(user)
+def get_app_settings(request: Request) -> Settings:
+    return request.app.state.settings
 
 
-@router.delete("/history/{history_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_research_history_entry(
-    history_id: str,
-    user: AuthenticatedUser = Depends(get_current_user),
-    repo: SQLRepository = Depends(get_repository),
-) -> None:
-    deleted = repo.delete_history_entry(user, history_id)
-    if not deleted:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="History entry not found.",
-        )
+def get_rate_limiter(request: Request) -> InMemoryRateLimiter:
+    return request.app.state.rate_limiter
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
 
 
 @router.post("/plan", response_model=TaskSessionState, status_code=status.HTTP_201_CREATED)
 def plan_research_task(
     payload: PlanResearchRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
+    request: Request,
+    x_user_gemini_key: str | None = Header(default=None, alias="X-User-Gemini-Key"),
     orchestrator: ResearchOrchestrator = Depends(get_orchestrator),
+    settings: Settings = Depends(get_app_settings),
+    rate_limiter: InMemoryRateLimiter = Depends(get_rate_limiter),
 ) -> TaskSessionState:
     """Analyze the current website + user objective and return an editable plan & schema."""
-    try:
-        return orchestrator.create_plan(
-            user=user,
-            objective=payload.objective,
-            initial_page=payload.initial_page,
-            limits=payload.limits,
-            continue_workbook_id=payload.continue_workbook_id,
-        )
-    except LookupError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
+    custom_key = (x_user_gemini_key or "").strip()
+
+    # Protect the server's shared free-tier Gemini key with per-IP rate limiting.
+    # Users supplying their own Gemini key bypass the shared pool limit cleanly.
+    if not custom_key:
+        allowed, retry_after = rate_limiter.check_and_record(_client_ip(request))
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=(
+                    f"Shared free quota limit reached. Try again in {retry_after}s, "
+                    "or paste your own free Gemini API key in Extension Settings to continue immediately."
+                ),
+                headers={"Retry-After": str(retry_after)},
+            )
+
+    llm_override = (
+        build_llm_client(settings, override_api_key=custom_key) if custom_key else None
+    )
+    return orchestrator.create_plan(
+        objective=payload.objective,
+        initial_page=payload.initial_page,
+        limits=payload.limits,
+        llm_override=llm_override,
+    )
 
 
 @router.get("/{task_id}", response_model=TaskSessionState)
 def get_research_task(
     task_id: str,
-    user: AuthenticatedUser = Depends(get_current_user),
     orchestrator: ResearchOrchestrator = Depends(get_orchestrator),
 ) -> TaskSessionState:
-    state = orchestrator.get_task(user, task_id)
+    state = orchestrator.get_task(task_id)
     if state is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Research task not found.",
+            detail="Research session not found or already forgotten.",
         )
     return state
 
@@ -95,12 +101,10 @@ def get_research_task(
 def update_task_config(
     task_id: str,
     payload: UpdateTaskConfigRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
     orchestrator: ResearchOrchestrator = Depends(get_orchestrator),
 ) -> TaskSessionState:
-    """Allow the user to edit columns/schema or page/time limits before or during a run."""
+    """Allow the user to edit columns/schema before or during a run."""
     state = orchestrator.update_config(
-        user=user,
         task_id=task_id,
         schema_def=payload.schema_def,
         limits=payload.limits,
@@ -108,7 +112,7 @@ def update_task_config(
     if state is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Research task not found.",
+            detail="Research session not found or already forgotten.",
         )
     return state
 
@@ -116,14 +120,13 @@ def update_task_config(
 @router.post("/{task_id}/start", response_model=StepResearchResponse)
 def start_research_task(
     task_id: str,
-    user: AuthenticatedUser = Depends(get_current_user),
     orchestrator: ResearchOrchestrator = Depends(get_orchestrator),
 ) -> StepResearchResponse:
-    result = orchestrator.start_task(user, task_id)
+    result = orchestrator.start_task(task_id)
     if result is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Research task not found.",
+            detail="Research session not found or already forgotten.",
         )
     state, next_action = result
     return StepResearchResponse(task=state, next_action=next_action)
@@ -133,12 +136,10 @@ def start_research_task(
 def submit_research_step(
     task_id: str,
     payload: StepResearchRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
     orchestrator: ResearchOrchestrator = Depends(get_orchestrator),
 ) -> StepResearchResponse:
     """Process one captured page snapshot and receive the next safe browser action."""
     result = orchestrator.process_step(
-        user=user,
         task_id=task_id,
         page=payload.page,
         page_error=payload.page_error,
@@ -147,7 +148,7 @@ def submit_research_step(
     if result is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Research task not found.",
+            detail="Research session not found or already forgotten.",
         )
     state, next_action = result
     return StepResearchResponse(task=state, next_action=next_action)
@@ -156,14 +157,13 @@ def submit_research_step(
 @router.post("/{task_id}/pause", response_model=TaskSessionState)
 def pause_research_task(
     task_id: str,
-    user: AuthenticatedUser = Depends(get_current_user),
     orchestrator: ResearchOrchestrator = Depends(get_orchestrator),
 ) -> TaskSessionState:
-    state = orchestrator.pause_task(user, task_id)
+    state = orchestrator.pause_task(task_id)
     if state is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Research task not found.",
+            detail="Research session not found or already forgotten.",
         )
     return state
 
@@ -171,14 +171,13 @@ def pause_research_task(
 @router.post("/{task_id}/resume", response_model=StepResearchResponse)
 def resume_research_task(
     task_id: str,
-    user: AuthenticatedUser = Depends(get_current_user),
     orchestrator: ResearchOrchestrator = Depends(get_orchestrator),
 ) -> StepResearchResponse:
-    result = orchestrator.resume_task(user, task_id)
+    result = orchestrator.resume_task(task_id)
     if result is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Research task not found.",
+            detail="Research session not found or already forgotten.",
         )
     state, next_action = result
     return StepResearchResponse(task=state, next_action=next_action)
@@ -187,14 +186,13 @@ def resume_research_task(
 @router.post("/{task_id}/stop", response_model=TaskSessionState)
 def stop_research_task(
     task_id: str,
-    user: AuthenticatedUser = Depends(get_current_user),
     orchestrator: ResearchOrchestrator = Depends(get_orchestrator),
 ) -> TaskSessionState:
-    state = orchestrator.stop_task(user, task_id)
+    state = orchestrator.stop_task(task_id)
     if state is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Research task not found.",
+            detail="Research session not found or already forgotten.",
         )
     return state
 
@@ -202,14 +200,13 @@ def stop_research_task(
 @router.post("/{task_id}/retry-failed", response_model=StepResearchResponse)
 def retry_failed_pages(
     task_id: str,
-    user: AuthenticatedUser = Depends(get_current_user),
     orchestrator: ResearchOrchestrator = Depends(get_orchestrator),
 ) -> StepResearchResponse:
-    result = orchestrator.retry_failed_pages(user, task_id)
+    result = orchestrator.retry_failed_pages(task_id)
     if result is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Research task not found.",
+            detail="Research session not found or already forgotten.",
         )
     state, next_action = result
     return StepResearchResponse(task=state, next_action=next_action)
@@ -220,12 +217,10 @@ def update_extracted_record(
     task_id: str,
     record_id: str,
     payload: RecordUpdateRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
     orchestrator: ResearchOrchestrator = Depends(get_orchestrator),
 ) -> ExtractedRecord:
     """Allow the user to review and correct extracted values before Excel export."""
     updated = orchestrator.update_record(
-        user=user,
         task_id=task_id,
         record_id=record_id,
         patch_data=payload.data,
@@ -233,7 +228,7 @@ def update_extracted_record(
     if updated is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Record or task not found.",
+            detail="Record or research session not found.",
         )
     return updated
 
@@ -244,16 +239,13 @@ def update_extracted_record(
 def delete_extracted_record(
     task_id: str,
     record_id: str,
-    user: AuthenticatedUser = Depends(get_current_user),
     orchestrator: ResearchOrchestrator = Depends(get_orchestrator),
 ) -> None:
-    deleted = orchestrator.delete_record(
-        user=user, task_id=task_id, record_id=record_id
-    )
+    deleted = orchestrator.delete_record(task_id=task_id, record_id=record_id)
     if not deleted:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Record or task not found.",
+            detail="Record or research session not found.",
         )
 
 
@@ -262,17 +254,15 @@ def export_research_task(
     task_id: str,
     format: ExportFormat = Query(default="xlsx"),
     filename: str | None = Query(default=None),
-    save_to_account: bool = Query(default=False),
-    user: AuthenticatedUser = Depends(get_current_user),
+    auto_forget: bool = Query(default=False),
     orchestrator: ResearchOrchestrator = Depends(get_orchestrator),
-    repo: SQLRepository = Depends(get_repository),
 ) -> Response:
     """Generate and stream .xlsx, .csv, or .json for immediate local computer download."""
-    state = orchestrator.get_task(user, task_id)
+    state = orchestrator.get_task(task_id)
     if state is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Research task not found.",
+            detail="Research session not found or already forgotten.",
         )
 
     out_filename = build_default_filename(
@@ -288,40 +278,8 @@ def export_research_task(
         "notice": state.notice or "",
     }
 
-    extra_headers: dict[str, str] = {}
-    if save_to_account:
-        xlsx_filename = build_default_filename(
-            state.schema_def.dataset_name, "xlsx", custom_filename=filename
-        )
-        xlsx_bytes = build_xlsx_bytes(
-            schema=state.schema_def,
-            records=state.records,
-            summary_meta=summary_meta,
-        )
-        try:
-            saved = repo.save_or_update_workbook(
-                user=user,
-                name=state.schema_def.dataset_name,
-                filename=xlsx_filename,
-                objective=state.objective,
-                domains=[state.domain],
-                primary_sheet=state.schema_def.primary_sheet,
-                schema_def=state.schema_def.model_dump(),
-                record_count=len(state.records),
-                xlsx_bytes=xlsx_bytes,
-                workbook_id=state.continue_workbook_id,
-            )
-            extra_headers["X-Dataloom-Workbook-Id"] = saved.id
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                detail=str(exc),
-            ) from exc
-    else:
-        xlsx_bytes = None
-
     if format == "xlsx":
-        content = xlsx_bytes or build_xlsx_bytes(
+        content = build_xlsx_bytes(
             schema=state.schema_def,
             records=state.records,
             summary_meta=summary_meta,
@@ -338,13 +296,16 @@ def export_research_task(
         )
         media_type = "application/json; charset=utf-8"
 
-    orchestrator.record_export(user=user, task_id=task_id, filename=out_filename)
+    if auto_forget:
+        orchestrator.clear_task_session(task_id)
+
     return Response(
         content=content,
         media_type=media_type,
         headers={
             "Content-Disposition": f'attachment; filename="{out_filename}"',
-            **extra_headers,
+            "X-Dataloom-Storage": "none",
+            "X-Dataloom-Forgotten": "true" if auto_forget else "false",
         },
     )
 
@@ -352,14 +313,12 @@ def export_research_task(
 @router.delete("/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
 def clear_ephemeral_task(
     task_id: str,
-    user: AuthenticatedUser = Depends(get_current_user),
     orchestrator: ResearchOrchestrator = Depends(get_orchestrator),
 ) -> None:
-    """Clear an active ephemeral research session from server memory."""
-    cleared = orchestrator.clear_task_session(user, task_id)
+    """Immediately forget an active ephemeral research session from server memory."""
+    cleared = orchestrator.clear_task_session(task_id)
     if not cleared:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Research task not found.",
+            detail="Research session not found or already forgotten.",
         )
-

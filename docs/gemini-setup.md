@@ -38,3 +38,4 @@ GEMINI_MODEL=gemini-2.5-flash
 3. Both the Companion Website and Chrome Side Panel will automatically update their status badge to **`GEMINI LIVE`** and clearly disclose when sanitized page text is sent to Google Gemini.
 
 To switch back to offline development mode anytime, simply set `LLM_PROVIDER=mock`.
+

@@ -365,3 +365,4 @@ def build_json_bytes(
         ],
     }
     return json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
+

@@ -866,8 +866,17 @@ def _find_matching_kv(col_tokens: set[str], kv_pairs: dict[str, str]) -> str | N
     return best_val if best_score > 0 else None
 
 
-def build_llm_client(settings: Settings) -> LLMClient:
-    """Factory selecting live Gemini or clearly labeled Mock Mode."""
+def build_llm_client(
+    settings: Settings,
+    *,
+    override_api_key: str | None = None,
+) -> LLMClient:
+    """Factory selecting per-session BYOK Gemini, server Gemini, or labeled Mock Mode."""
+    if override_api_key and override_api_key.strip():
+        return GeminiLLMClient(
+            api_key=override_api_key.strip(),
+            model=settings.gemini_model,
+        )
     if settings.effective_llm_provider == "gemini":
         return GeminiLLMClient(
             api_key=settings.gemini_api_key.strip(),

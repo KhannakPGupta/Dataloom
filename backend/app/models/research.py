@@ -176,10 +176,9 @@ class AIDisclosure(BaseModel):
 
 
 class TaskSessionState(BaseModel):
-    """Ephemeral active research task state (not persisted permanently in DB)."""
+    """Ephemeral active research task state (lives only in RAM; never saved to a DB)."""
 
     id: str
-    user_id: str
     objective: str
     domain: str
     start_url: str
@@ -194,7 +193,6 @@ class TaskSessionState(BaseModel):
     records: list[ExtractedRecord] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
     notice: str | None = None
-    continue_workbook_id: str | None = None
     created_at: datetime = Field(default_factory=_utcnow)
     started_at: datetime | None = None
     completed_at: datetime | None = None
@@ -207,7 +205,6 @@ class PlanResearchRequest(BaseModel):
     objective: str = Field(..., min_length=5, max_length=2000)
     initial_page: PageSnapshot
     limits: TaskLimits | None = None
-    continue_workbook_id: str | None = None
 
 
 class UpdateTaskConfigRequest(BaseModel):

@@ -260,3 +260,4 @@ def _is_richer(new_val: Any, old_val: Any) -> bool:
     if isinstance(new_val, str) and isinstance(old_val, str):
         return len(new_val) >= len(old_val)
     return True
+

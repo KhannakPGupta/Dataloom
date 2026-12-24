@@ -5,22 +5,15 @@ uvicorn[standard]==0.34.2
 # Settings & Validation
 pydantic==2.11.4
 pydantic-settings==2.9.1
-email-validator==2.2.0
 python-dotenv==1.1.0
 
-# Database (SQLite locally, Neon Postgres in production)
-SQLAlchemy==2.0.40
-psycopg[binary]==3.2.6
-
-# Built-in Authentication (JWT + bcrypt password hashing)
-PyJWT[crypto]==2.10.1
-bcrypt==4.3.0
+# HTTP Client (used by FastAPI TestClient)
 httpx==0.28.1
 
 # AI Provider (Google Gemini Free Tier)
 google-genai==1.14.0
 
-# Excel Export & Workbook Reading
+# Excel Export
 openpyxl==3.1.5
 
 # Testing
