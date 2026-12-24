@@ -1,46 +1,76 @@
 # Dataloom
 
-**AI-Powered Autonomous Website Research and Data Collection Agent**
+**AI-Powered Autonomous Website Research & Excel Extraction Agent**
 
-> **The user asks. Dataloom researches. Excel is ready.**
+> **The user asks. Dataloom researches. Excel is ready — then everything is forgotten.**
 
-Dataloom is a general-purpose AI research agent that accepts a natural-language objective on any website, plans how to find the requested information, navigates across search results, listings, pagination, and detail pages, filters out unrelated noise, merges & deduplicates records, and downloads a formatted Excel (`.xlsx`) workbook directly to the user's computer — with optional saved workbooks you can continue across other websites later.
+Dataloom is a general-purpose, **zero-storage** Chrome Side Panel extension powered by a tiny stateless AI engine. Open any website (from industrial catalogs like `partsasap.com` to recipe sites, event listings, or directories), describe in plain English what you want to collect, and Dataloom autonomously searches, filters out unrelated noise, visits listing and detail pages across pagination, extracts **hundreds or thousands of clean rows** into a formatted Excel (`.xlsx`) workbook, downloads it straight to your computer, and **immediately wipes all data and prompts from memory**.
 
-## Core Components
+- **Zero Login & Zero Database:** No accounts, no tracking, no stored datasets.
+- **Built for 1,000s of Rows (Hybrid Blueprint Engine):** Gemini analyzes the website once (on the first sample page, using only **~3–4 Gemini calls total**), synthesizes a reusable site-specific extraction blueprint, and extracts the rest of the catalog in **6× parallel batches** locally at high speed.
+- **General-Purpose (Zero Hardcoding):** Infers dynamic spreadsheet columns and navigation plans from any natural-language prompt — never fabricates missing fields.
+- **Tiny Extension (~94 KB zipped):** Users never install Python, Node, or any libraries.
 
-- **Chrome Extension (Side Panel, Manifest V3 — `extension/`):** Natural-language task input, optional **"Continue in Saved Workbook"** picker, editable Research Plan & Column Schema preview, active-tab autonomous browsing with Pause / Resume / Stop / Retry controls, and direct local `.xlsx` / `.csv` / `.json` downloads via Chrome's Downloads API.
-- **Backend Research Engine (Python + FastAPI — `backend/`):** Modular, domain-agnostic AI pipeline (task interpretation, dynamic schema generation, planning, relevance filtering, structured extraction, listing+detail merging, deduplication, validation, and styled `openpyxl` Excel generation) powered by the **Google Gemini API Free Tier** (with an explicit offline **Dev Mock Mode**).
-- **Companion Website (React + TypeScript + Tailwind CSS — `website/`):** Warm editorial workspace with Overview, My Workbooks (live spreadsheet preview + rename/re-download/delete), Research History, optional Templates, and Settings & Privacy (deploy-ready for Vercel Free Tier).
-- **Database & Auth (Built-in JWT + SQLAlchemy):** Runs on local **SQLite** with zero setup while developing, and switches to **Neon Postgres Free Tier** (auto-wakes automatically, no 7-day manual pausing) via `DATABASE_URL` when deployed.
-- **Local MVP Demo Websites (`demo-sites/`):** Two complete multi-page HTML test sites (**AgriFlow Industrial Supply** and **SpiceBench Recipes**) for safe, repeatable end-to-end testing in Chrome.
+---
+
+## Install & Use Dataloom in 3 Steps (No Coding Required)
+
+Anyone on a laptop/desktop (**Chrome, Edge, Brave, Arc, or Opera**) can use Dataloom in under 30 seconds:
+
+1. **Download & Unzip:** Go to this repository's **Releases** tab, download `dataloom-extension.zip` (~94 KB), and unzip it into any folder.
+2. **Load in Chrome:** Open `chrome://extensions`, turn on **Developer mode** (top right), click **Load unpacked**, and select the unzipped folder.
+3. **Research Any Website:** Pin **Dataloom**, open any website, click the Dataloom icon to open the Side Panel right next to the site, type what you want to collect, and click **Download Excel (`.xlsx`)**.
+
+> **Optional:** Click the small **Settings gear** in the Side Panel if you ever want to paste your own free Google AI Studio Gemini key (only needed if the shared free quota is busy).
+
+---
+
+## How the Hybrid Blueprint Engine Works
+
+1. **Plan & Schema (AI Call #1):** Analyzes your active webpage and prompt to propose a research strategy (`site_search`, `direct_listing`, or `category_navigation`) and editable Excel columns.
+2. **Sample Listing & Detail Learning (AI Calls #2–#4):** Evaluates the first listing page and first relevant item page, then synthesizes a reusable `SiteExtractionBlueprint` (JSON-LD keys, table/label mappings, title rules, multiline sections, and URL patterns).
+3. **Parallel High-Speed Extraction (0 AI Calls per Row):** Fetches up to **6 same-origin pages simultaneously** inside your real Chrome session (with automatic active-tab fallback for client-rendered JS SPAs), merging listing previews with detail specs and deduplicating records.
+4. **Streaming Excel & Auto-Forget:** Streams formatted `.xlsx` files via `openpyxl` (`write_only` streaming mode for 500–10,000+ rows with frozen headers, auto-filters, clickable URLs, and blank missing values), downloads via binary `Blob` URL, and wipes all session data from both extension and server RAM.
+
+---
 
 ## Repository Structure
 
 ```text
 Dataloom/
-├── backend/     # Python FastAPI research engine, built-in auth, & Excel export service
-├── extension/   # Chrome Manifest V3 Side Panel extension (React + TypeScript)
-├── website/     # Companion web dashboard (React + TypeScript + Tailwind CSS)
-├── demo-sites/  # Local multi-page HTML websites for MVP acceptance testing
-└── docs/        # Setup & free deployment guides (Gemini Free Tier, SQLite -> Neon)
+├── backend/       # Stateless Python FastAPI research engine, Hybrid Blueprint, & streaming Excel exporter
+├── extension/     # Chrome Manifest V3 Side Panel extension (React + TypeScript + Tailwind CSS)
+├── demo-sites/    # Two local multi-page HTML websites (Industrial Hoses & Paneer Recipes) for testing
+├── docs/          # Google Gemini Free Tier setup guide
+└── render.yaml    # 1-click $0 Render Free Tier deployment blueprint for the stateless backend
 ```
-
-## Build Milestones
-
-- [x] Step 1: Repository initialization, safety files, and monorepo layout
-- [x] Step 2: Backend foundation & health check
-- [x] Step 3: Built-in JWT auth & SQLAlchemy database (SQLite locally → Neon Postgres on deploy)
-- [x] Step 4: Autonomous research agent engine (Gemini structured outputs + domain-agnostic Mock Mode)
-- [x] Step 5: Excel (`.xlsx`), CSV, and JSON export engine + user-saved Excel workbooks ("Continue Later")
-- [x] Step 6: Chrome Side Panel extension & active-tab automation
-- [x] Step 7: Companion website dashboard (deploy-ready for Vercel Free Tier)
-- [x] Step 8: Unified UI theme, local multi-page demo websites, real-HTML MVP acceptance tests, & Gemini setup guide
 
 ---
 
-## Quick Start (100% Free Local Run)
+## Deploy Your Own Backend for $0 (Render + GitHub Releases)
 
-### 1. Start the Backend API (`http://127.0.0.1:8000`)
+### 1. Deploy the Stateless Backend on Render ($0 Free Tier)
+1. Get a free Gemini API key (no credit card required) from [aistudio.google.com/apikey](https://aistudio.google.com/apikey) — see [docs/gemini-setup.md](docs/gemini-setup.md).
+2. In [Render Dashboard](https://dashboard.render.com/blueprints), click **New Blueprint Instance** and connect your GitHub fork of this repo (`render.yaml` is detected automatically).
+3. Paste your `GEMINI_API_KEY` when prompted and deploy. You will get a live HTTPS URL like `https://dataloom-backend.onrender.com`.
+
+### 2. Package a Shareable ~94 KB `dataloom-extension.zip`
+Build and zip the extension with your live Render URL baked in so your users never have to configure anything:
+
+```powershell
+cd extension
+npm install
+$env:VITE_API_BASE_URL="https://your-service-name.onrender.com"
+npm run package
+```
+
+Upload `extension/dataloom-extension.zip` to a **GitHub Release** — and share the link!
+
+---
+
+## Local Development Quick Start
+
+### 1. Run the Stateless Backend (`http://127.0.0.1:8000`)
 
 ```powershell
 cd backend
@@ -48,22 +78,14 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
-# Run the full automated test suite (auth, research engine, Excel exports, real-HTML MVP tests)
+# Run all 17 automated tests (Blueprint 200-part <=4 LLM calls, 2,000-row Excel, Real-HTML MVP, Rate Limit)
 pytest -v
 
-# Start the FastAPI server
+# Start the FastAPI server (defaults to offline Dev Mock Mode; add GEMINI_API_KEY in .env for live Gemini)
 uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-### 2. Start the Companion Website (`http://127.0.0.1:5173`)
-
-```powershell
-cd website
-npm install
-npm run dev -- --host 127.0.0.1 --port 5173
-```
-
-### 3. Build & Load the Chrome Side Panel Extension
+### 2. Build & Load the Chrome Extension Locally
 
 ```powershell
 cd extension
@@ -71,23 +93,13 @@ npm install
 npm run build
 ```
 
-1. Open Chrome and go to `chrome://extensions`.
-2. Turn on **Developer mode** (top right).
-3. Click **Load unpacked** and select `Dataloom/extension/dist`.
-4. Pin **Dataloom** and click its toolbar icon on any website to open the Side Panel.
+Load `Dataloom/extension/dist` via `chrome://extensions` → **Developer mode** → **Load unpacked**.
 
-### 4. Try Both MVP Acceptance Tests Live on the Local Demo Sites
+### 3. Test Locally on Both Built-In Demo Websites
 
 ```powershell
 cd demo-sites
 python -m http.server 8080 --bind 127.0.0.1
 ```
 
-Open `http://127.0.0.1:8080` in Chrome, open either **AgriFlow Supplier** or **SpiceBench Recipes**, and launch the Dataloom Side Panel!
-
----
-
-## Guides
-
-- **Switch from Mock Mode to Live Gemini AI (Free Tier):** [docs/gemini-setup.md](docs/gemini-setup.md)
-- **Database & \$0 Cloud Deployment (Vercel + Render/Koyeb + Neon Postgres):** [docs/database-and-deploy.md](docs/database-and-deploy.md)
+Open `http://127.0.0.1:8080` in Chrome to test both **AgriFlow Industrial Supply** (agricultural hoses) and **SpiceBench Recipes** (paneer recipes) through the exact same general-purpose engine.
