@@ -48,6 +48,7 @@ export function App() {
   const [forgetNotice, setForgetNotice] = useState<string | null>(null);
 
   const [busy, setBusy] = useState(false);
+  const [wakingUp, setWakingUp] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [booting, setBooting] = useState(true);
 
@@ -132,9 +133,11 @@ export function App() {
     e.preventDefault();
     if (!objective.trim()) return;
     setBusy(true);
+    setWakingUp(false);
     setError(null);
     setForgetNotice(null);
 
+    const wakeTimer = setTimeout(() => setWakingUp(true), 3000);
     try {
       const tabRes = (await chrome.runtime.sendMessage({
         type: "GET_ACTIVE_TAB_INFO",
@@ -179,6 +182,8 @@ export function App() {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create research plan.");
     } finally {
+      clearTimeout(wakeTimer);
+      setWakingUp(false);
       setBusy(false);
     }
   }
@@ -532,8 +537,18 @@ export function App() {
               className="ext-btn w-full inline-flex items-center justify-center gap-2 font-mono-atlas text-xs font-semibold uppercase py-2.5"
             >
               <Compass className="w-4 h-4" />
-              {busy ? "Analyzing Website..." : "Analyze Website & Create Plan"}
+              {busy
+                ? wakingUp
+                  ? "Waking Up Free AI Engine..."
+                  : "Analyzing Website..."
+                : "Analyze Website & Create Plan"}
             </button>
+
+            {wakingUp && (
+              <p className="text-[11px] text-center text-[#6E685C]">
+                Free cloud server is waking from sleep (~15–25s on first request). Subsequent steps run at full speed.
+              </p>
+            )}
           </form>
         ) : task.status === "awaiting_approval" ? (
           <PlanPreview

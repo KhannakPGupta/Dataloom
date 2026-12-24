@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Pause, Play, RotateCcw, Square, AlertTriangle, CheckCircle2 } from "lucide-react";
 import type { TaskSessionState } from "../../shared/types";
 
@@ -29,6 +30,20 @@ export function ProgressView({
   const isRunning = task.status === "running";
   const isPaused = task.status === "paused";
   const isFinished = task.status === "completed" || task.status === "stopped";
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!isRunning) return;
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [isRunning]);
+
+  const startMs = task.started_at ? Date.parse(task.started_at) : nowMs;
+  const endMs = task.completed_at ? Date.parse(task.completed_at) : nowMs;
+  const elapsedSec = Math.max(1, Math.round((endMs - startMs) / 1000));
+  const pagesPerSec = (task.stats.pages_visited / elapsedSec).toFixed(1);
+  const mins = Math.floor(elapsedSec / 60);
+  const secs = String(elapsedSec % 60).padStart(2, "0");
 
   return (
     <div className="ext-card p-3 space-y-3">
@@ -69,19 +84,31 @@ export function ProgressView({
       </div>
 
       {/* Hybrid Blueprint & AI Efficiency Bar */}
-      <div className="flex items-center justify-between bg-[#FAF6EC] border border-[#D4CBB7] px-2.5 py-1.5 font-mono-atlas text-[10px] text-[#4A4E47]">
-        <span>
-          Blueprint:{" "}
-          <strong className={task.stats.blueprint_active ? "text-[#264E36]" : "text-[#6E685C]"}>
-            {task.stats.blueprint_active
-              ? `Active (${task.stats.blueprint_hits} local)`
-              : "Learning..."}
-          </strong>
-        </span>
-        <span>
-          AI Calls: <strong className="text-[#1F2421]">{task.stats.ai_calls_used}</strong>
-          {" · "}Queued: <strong className="text-[#1F2421]">{task.stats.queued_pages}</strong>
-        </span>
+      <div className="bg-[#FAF6EC] border border-[#D4CBB7] px-2.5 py-1.5 font-mono-atlas text-[10px] text-[#4A4E47] space-y-1">
+        <div className="flex items-center justify-between">
+          <span>
+            Blueprint:{" "}
+            <strong className={task.stats.blueprint_active ? "text-[#264E36]" : "text-[#6E685C]"}>
+              {task.stats.blueprint_active
+                ? `Active (${task.stats.blueprint_hits} local)`
+                : "Learning..."}
+            </strong>
+          </span>
+          <span>
+            AI Calls: <strong className="text-[#1F2421]">{task.stats.ai_calls_used}</strong>
+          </span>
+        </div>
+        <div className="flex items-center justify-between text-[#6E685C] border-t border-[#E3DCCB] pt-1">
+          <span>
+            Speed: <strong className="text-[#1F2421]">{pagesPerSec} pg/s</strong> · Time:{" "}
+            <strong className="text-[#1F2421]">
+              {mins}:{secs}
+            </strong>
+          </span>
+          <span>
+            Queued: <strong className="text-[#1F2421]">{task.stats.queued_pages}</strong>
+          </span>
+        </div>
       </div>
 
       {task.notice && (
