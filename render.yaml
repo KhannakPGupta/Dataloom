@@ -1,0 +1,24 @@
+# Render Blueprint for $0 Free-Tier Deployment of Dataloom's Stateless Backend
+# Deploy in 2 minutes: https://dashboard.render.com/blueprints
+services:
+  - type: web
+    name: dataloom-backend
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: LLM_PROVIDER
+        value: gemini
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: RATE_LIMIT_PLANS_PER_HOUR
+        value: "20"
+      - key: SESSION_TTL_MINUTES
+        value: "60"
