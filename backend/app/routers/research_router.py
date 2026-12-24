@@ -294,6 +294,8 @@ def export_research_task(
         "domains": [state.domain],
         "pages_visited": state.stats.pages_visited,
         "pages_skipped": state.stats.pages_skipped,
+        "ai_calls_used": state.stats.ai_calls_used,
+        "blueprint_hits": state.stats.blueprint_hits,
         "ai_provider": state.ai_disclosure.provider,
         "notice": state.notice or "",
     }
