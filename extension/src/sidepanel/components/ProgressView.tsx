@@ -68,6 +68,22 @@ export function ProgressView({
         />
       </div>
 
+      {/* Hybrid Blueprint & AI Efficiency Bar */}
+      <div className="flex items-center justify-between bg-[#FAF6EC] border border-[#D4CBB7] px-2.5 py-1.5 font-mono-atlas text-[10px] text-[#4A4E47]">
+        <span>
+          Blueprint:{" "}
+          <strong className={task.stats.blueprint_active ? "text-[#264E36]" : "text-[#6E685C]"}>
+            {task.stats.blueprint_active
+              ? `Active (${task.stats.blueprint_hits} local)`
+              : "Learning..."}
+          </strong>
+        </span>
+        <span>
+          AI Calls: <strong className="text-[#1F2421]">{task.stats.ai_calls_used}</strong>
+          {" · "}Queued: <strong className="text-[#1F2421]">{task.stats.queued_pages}</strong>
+        </span>
+      </div>
+
       {task.notice && (
         <div
           className={`px-2.5 py-2 text-[11px] flex gap-2 items-start border ${

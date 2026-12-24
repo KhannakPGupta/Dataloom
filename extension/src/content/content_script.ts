@@ -691,6 +691,16 @@ if (!(window as unknown as Record<string, boolean>)[GLOBAL_FLAG]) {
       return true;
     }
 
+    if (message.type === "CONTENT_FAST_FETCH_BATCH") {
+      void Promise.all(
+        message.urls.map(async (url) => ({
+          url,
+          ...(await fastFetchSnapshot(url)),
+        }))
+      ).then((results) => sendResponse({ ok: true, results }));
+      return true;
+    }
+
     if (message.type === "CONTENT_EXECUTE_ACTION") {
       try {
         sendResponse(executeActionInPage(message.action));

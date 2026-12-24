@@ -24,6 +24,7 @@ export type ActionType =
   | "search"
   | "click"
   | "navigate"
+  | "batch_navigate"
   | "paginate"
   | "scroll"
   | "pause_for_user"
@@ -108,6 +109,7 @@ export interface NextAction {
   action_type: ActionType;
   target_handle?: string | null;
   target_url?: string | null;
+  batch_urls?: string[];
   query?: string | null;
   reason: string;
   requires_confirmation: boolean;
@@ -138,8 +140,17 @@ export interface TaskStats {
   pages_skipped: number;
   pages_failed: number;
   queued_pages: number;
+  ai_calls_used: number;
+  blueprint_hits: number;
+  blueprint_active: boolean;
   limit_reached: boolean;
   more_results_may_exist: boolean;
+}
+
+export interface StepBatchItem {
+  page?: PageSnapshot;
+  page_error?: string;
+  failed_url?: string;
 }
 
 export interface AIDisclosure {
@@ -198,6 +209,7 @@ export type ExtensionMessage =
     }
   | { type: "CONTENT_CAPTURE_SNAPSHOT" }
   | { type: "CONTENT_FAST_FETCH"; url: string }
+  | { type: "CONTENT_FAST_FETCH_BATCH"; urls: string[] }
   | { type: "CONTENT_EXECUTE_ACTION"; action: NextAction }
   | { type: "TASK_STATE_UPDATED"; task: TaskSessionState; lastAction?: NextAction }
   | { type: "LOOP_ERROR"; message: string };

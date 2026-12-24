@@ -12,6 +12,7 @@ import type {
   ExtensionMessage,
   NextAction,
   PageSnapshot,
+  StepBatchItem,
   TaskSessionState,
 } from "../shared/types";
 
@@ -134,6 +135,94 @@ async function runResearchLoop(
         currentAction.action_type === "pause_for_user"
       ) {
         break;
+      }
+
+      // Parallel 6x batch fetching (used automatically once SiteExtractionBlueprint is learned)
+      if (
+        currentAction.action_type === "batch_navigate" &&
+        currentAction.batch_urls &&
+        currentAction.batch_urls.length > 0
+      ) {
+        const urls = currentAction.batch_urls;
+        const batchItems: StepBatchItem[] = [];
+        const fallbackUrls: string[] = [];
+
+        try {
+          await ensureContentScript(tabId);
+          const batchRes = (await chrome.tabs.sendMessage(tabId, {
+            type: "CONTENT_FAST_FETCH_BATCH",
+            urls,
+          } satisfies ExtensionMessage)) as {
+            ok: boolean;
+            results?: Array<{
+              url: string;
+              ok: boolean;
+              snapshot?: PageSnapshot;
+              needsTabFallback?: boolean;
+              error?: string;
+            }>;
+          };
+
+          if (batchRes?.ok && batchRes.results) {
+            for (const item of batchRes.results) {
+              if (item.ok && item.snapshot) {
+                batchItems.push({ page: item.snapshot });
+              } else if (item.needsTabFallback) {
+                fallbackUrls.push(item.url);
+              } else {
+                batchItems.push({
+                  page_error: item.error || "Fast batch fetch failed.",
+                  failed_url: item.url,
+                });
+              }
+            }
+          } else {
+            fallbackUrls.push(...urls);
+          }
+        } catch {
+          fallbackUrls.push(...urls);
+        }
+
+        // Fall back to active-tab loading only for JS-rendered SPA URLs in this batch
+        for (const url of fallbackUrls) {
+          if (handle.cancelled) break;
+          try {
+            const loadPromise = waitForTabComplete(tabId);
+            await chrome.tabs.update(tabId, { url });
+            await loadPromise;
+            await sleep(200);
+            const snap = await captureTabSnapshot(tabId);
+            batchItems.push({ page: snap });
+          } catch (tabErr) {
+            batchItems.push({
+              page_error:
+                tabErr instanceof Error ? tabErr.message : "Tab fallback error.",
+              failed_url: url,
+            });
+          }
+        }
+
+        if (handle.cancelled) break;
+
+        const batchStepRes = await api.submitStepBatch(taskId, batchItems);
+        const updatedTask: TaskSessionState = batchStepRes.task;
+        currentAction = batchStepRes.next_action;
+
+        broadcastMessage({
+          type: "TASK_STATE_UPDATED",
+          task: updatedTask,
+          lastAction: currentAction,
+        });
+
+        if (
+          updatedTask.status === "paused" ||
+          updatedTask.status === "stopped" ||
+          updatedTask.status === "completed" ||
+          updatedTask.status === "failed"
+        ) {
+          break;
+        }
+        continue;
       }
 
       let failedUrl: string | undefined;

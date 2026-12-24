@@ -6,6 +6,7 @@ import type {
   ExtractedRecord,
   HealthResponse,
   PageSnapshot,
+  StepBatchItem,
   StepResearchResponse,
   TaskLimits,
   TaskSessionState,
@@ -105,6 +106,8 @@ export const api = {
         body: JSON.stringify({
           objective,
           initial_page: initialPage,
+          supports_batch: true,
+          batch_size: 6,
         }),
       },
       true
@@ -130,6 +133,12 @@ export const api = {
     apiFetch<StepResearchResponse>(`/api/v1/research/${taskId}/step`, {
       method: "POST",
       body: JSON.stringify(payload),
+    }),
+
+  submitStepBatch: (taskId: string, items: StepBatchItem[]) =>
+    apiFetch<StepResearchResponse>(`/api/v1/research/${taskId}/step-batch`, {
+      method: "POST",
+      body: JSON.stringify({ items }),
     }),
 
   pauseTask: (taskId: string) =>
