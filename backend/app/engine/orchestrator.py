@@ -394,9 +394,17 @@ class ResearchOrchestrator:
         rt.queued_canonicals.discard(canonical)
         state.stats.pages_visited += 1
 
-        # FAST PATH 1: If blueprint is active and this is clearly a detail page,
-        # skip evaluate_page LLM call completely and extract deterministically!
-        if rt.blueprint is not None and _is_likely_detail_page(page, rt.blueprint):
+        # FAST PATH 1: If this is clearly a detail page (either blueprint-matched or explicit
+        # detail page hint with no pagination), go straight to detail extraction (which checks
+        # relevance itself), saving a redundant evaluate_page LLM call!
+        if (
+            (rt.blueprint is not None and _is_likely_detail_page(page, rt.blueprint))
+            or (
+                page.page_hint == "detail"
+                and not page.pagination_controls
+                and len(page.candidate_links) < 6
+            )
+        ):
             self._extract_detail_page(rt, page, canonical)
             return None
 
