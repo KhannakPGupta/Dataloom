@@ -1,4 +1,4 @@
-"""Stateless ephemeral autonomous website research orchestrator (zero persistent storage)."""
+"""Stateless ephemeral autonomous website research orchestrator with Hybrid Blueprint acceleration."""
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -6,6 +6,12 @@ from typing import Any
 from uuid import uuid4
 
 from app.config import Settings
+from app.engine.blueprint import (
+    _is_likely_detail_page,
+    evaluate_listing_with_blueprint,
+    extract_record_with_blueprint,
+    learn_detail_url_substrings,
+)
 from app.engine.llm_client import LLMClient
 from app.engine.normalizer import (
     canonicalize_url,
@@ -20,9 +26,14 @@ from app.models.research import (
     NextAction,
     PageSnapshot,
     PageVisitLog,
+    SiteExtractionBlueprint,
+    StepResearchRequest,
     TaskLimits,
     TaskSessionState,
 )
+
+# Cap per-task Gemini fallback calls for rare outlier pages so 1,000-row jobs stay quota-safe
+_MAX_AI_OUTLIER_FALLBACKS = 5
 
 
 def _utcnow() -> datetime:
@@ -36,6 +47,11 @@ class _TaskRuntime:
     state: TaskSessionState
     initial_page: PageSnapshot
     llm: LLMClient
+    supports_batch: bool = False
+    batch_size: int = 6
+    blueprint: SiteExtractionBlueprint | None = None
+    listing_url_patterns: list[str] = field(default_factory=list)
+    ai_fallback_calls: int = 0
     url_queue: list[str] = field(default_factory=list)
     visited_canonicals: set[str] = field(default_factory=set)
     queued_canonicals: set[str] = field(default_factory=set)
@@ -48,7 +64,7 @@ class _TaskRuntime:
 
 
 class ResearchOrchestrator:
-    """Coordinates planning, multi-page navigation, relevance filtering, merging, and controls."""
+    """Coordinates planning, hybrid blueprint learning, parallel batch navigation, and controls."""
 
     def __init__(
         self,
@@ -79,8 +95,9 @@ class ResearchOrchestrator:
             is_mock_mode=False,
             external_ai_used=True,
             message=(
-                f"Sanitized text snippets from visited pages are sent to Google Gemini "
-                f"({self._settings.gemini_model}){key_note}. Nothing is stored after download."
+                f"Hybrid Blueprint mode: Gemini ({self._settings.gemini_model}){key_note} "
+                "analyzes sample pages once, then remaining pages extract locally. "
+                "Nothing is stored after download."
             ),
         )
 
@@ -109,6 +126,8 @@ class ResearchOrchestrator:
         initial_page: PageSnapshot,
         limits: TaskLimits | None = None,
         llm_override: LLMClient | None = None,
+        supports_batch: bool = False,
+        batch_size: int = 6,
     ) -> TaskSessionState:
         self._purge_expired_sessions()
         active_llm = llm_override or self._llm
@@ -130,10 +149,13 @@ class ResearchOrchestrator:
                 active_llm, using_custom_key=llm_override is not None
             ),
         )
+        state.stats.ai_calls_used = 1  # Plan call
         self._sessions[state.id] = _TaskRuntime(
             state=state,
             initial_page=initial_page,
             llm=active_llm,
+            supports_batch=supports_batch,
+            batch_size=max(1, min(batch_size, 12)),
         )
         return state
 
@@ -149,6 +171,9 @@ class ResearchOrchestrator:
             return None
         if schema_def is not None:
             rt.state.schema_def = schema_def
+            # Invalidate any previously synthesized blueprint if user changed columns
+            rt.blueprint = None
+            rt.state.stats.blueprint_active = False
         if limits is not None:
             rt.state.limits = limits
         return rt.state
@@ -164,7 +189,6 @@ class ResearchOrchestrator:
         rt.state.started_at = rt.state.started_at or _utcnow()
         rt.state.notice = None
 
-        # Decide initial action using the analyzed start page
         if (
             rt.state.research_plan.strategy == "site_search"
             and rt.initial_page.search_inputs
@@ -181,7 +205,6 @@ class ResearchOrchestrator:
                 reason=f"Searching the website for '{query}'.",
             )
 
-        # Otherwise immediately evaluate the initial page as step 1
         return self.process_step(task_id=task_id, page=rt.initial_page)
 
     def pause_task(self, task_id: str) -> TaskSessionState | None:
@@ -241,7 +264,7 @@ class ResearchOrchestrator:
             rt.state.notice = f"Requeued {requeued} failed page(s) for retry."
         return rt.state, self._decide_next_action(rt)
 
-    # --- 3. Core Multi-Page Research Step ---
+    # --- 3. Core Multi-Page Research Step & Parallel Batch Ingestion ---
 
     def process_step(
         self,
@@ -255,14 +278,54 @@ class ResearchOrchestrator:
         if rt is None:
             return None
 
+        immediate_action = self._ingest_single_item(
+            rt, page=page, page_error=page_error, failed_url=failed_url
+        )
+        if immediate_action is not None:
+            return rt.state, immediate_action
+        return rt.state, self._decide_next_action(rt)
+
+    def process_batch(
+        self,
+        *,
+        task_id: str,
+        items: list[StepResearchRequest],
+    ) -> tuple[TaskSessionState, NextAction] | None:
+        """Ingest a parallel batch of fetched pages in one round-trip, then return the next batch."""
+        rt = self._get_runtime(task_id)
+        if rt is None:
+            return None
+
+        for item in items:
+            immediate_action = self._ingest_single_item(
+                rt,
+                page=item.page,
+                page_error=item.page_error,
+                failed_url=item.failed_url,
+            )
+            if immediate_action is not None:
+                # Pause/stop/blocker/budget cutoff halts batch ingestion immediately
+                if immediate_action.action_type in ("pause_for_user", "finish"):
+                    return rt.state, immediate_action
+
+        return rt.state, self._decide_next_action(rt)
+
+    def _ingest_single_item(
+        self,
+        rt: _TaskRuntime,
+        *,
+        page: PageSnapshot | None,
+        page_error: str | None,
+        failed_url: str | None,
+    ) -> NextAction | None:
+        """Process one page snapshot or error. Returns a NextAction only if control must interrupt."""
         state = rt.state
         if state.status in ("paused", "stopped", "completed"):
-            return state, NextAction(
+            return NextAction(
                 action_type="pause_for_user" if state.status == "paused" else "finish",
                 reason=f"Task is currently {state.status}.",
             )
 
-        # Handle failed navigation reported by extension
         if page_error:
             err_url = failed_url or state.current_url or state.start_url
             canonical = canonicalize_url(err_url)
@@ -279,10 +342,10 @@ class ResearchOrchestrator:
             state.stats.pages_failed = sum(
                 1 for p in state.pages if p.status == "failed"
             )
-            return state, self._decide_next_action(rt)
+            return None
 
         if page is None:
-            return state, self._decide_next_action(rt)
+            return None
 
         state.current_url = page.url
         canonical = canonicalize_url(page.url)
@@ -307,9 +370,8 @@ class ResearchOrchestrator:
                 status="blocked",
                 error_message=msg,
             )
-            return state, NextAction(action_type="pause_for_user", reason=msg)
+            return NextAction(action_type="pause_for_user", reason=msg)
 
-        # Check optional time/page limits (unlimited by default)
         if self._is_budget_exhausted(rt):
             state.stats.limit_reached = True
             state.stats.more_results_may_exist = bool(rt.url_queue) or bool(
@@ -326,14 +388,33 @@ class ResearchOrchestrator:
                     else "All discovered pages were processed."
                 )
             )
-            return state, NextAction(action_type="finish", reason=state.notice)
+            return NextAction(action_type="finish", reason=state.notice)
 
-        # Mark current page visited
         rt.visited_canonicals.add(canonical)
         rt.queued_canonicals.discard(canonical)
         state.stats.pages_visited += 1
 
-        evaluation = rt.llm.evaluate_page(state.objective, state.research_plan, page)
+        # FAST PATH 1: If blueprint is active and this is clearly a detail page,
+        # skip evaluate_page LLM call completely and extract deterministically!
+        if rt.blueprint is not None and _is_likely_detail_page(page, rt.blueprint):
+            self._extract_detail_page(rt, page, canonical)
+            return None
+
+        # FAST PATH 2: If blueprint is active and this is a listing/pagination page,
+        # evaluate locally with 0 LLM calls (falls back to LLM only if unrecognized).
+        evaluation = None
+        used_blueprint_eval = False
+        if rt.blueprint is not None:
+            evaluation = evaluate_listing_with_blueprint(
+                rt.blueprint, state.research_plan, page
+            )
+            if evaluation is not None:
+                used_blueprint_eval = True
+                state.stats.blueprint_hits += 1
+
+        if evaluation is None:
+            evaluation = rt.llm.evaluate_page(state.objective, state.research_plan, page)
+            state.stats.ai_calls_used += 1
 
         if not evaluation.is_relevant:
             state.stats.pages_skipped += 1
@@ -345,10 +426,25 @@ class ResearchOrchestrator:
                 status="skipped",
                 relevance_reason=evaluation.reason,
             )
-            return state, self._decide_next_action(rt)
+            return None
 
         # Listing / Search / Home page -> queue relevant same-domain detail links & pagination
         if evaluation.page_kind in ("listing", "search", "home"):
+            if not used_blueprint_eval and evaluation.relevant_urls:
+                learned_prefixes = learn_detail_url_substrings(
+                    [
+                        canonicalize_url(u, base_url=page.url)
+                        for u in evaluation.relevant_urls
+                    ]
+                )
+                for pref in learned_prefixes:
+                    if pref not in rt.listing_url_patterns:
+                        rt.listing_url_patterns.append(pref)
+                if rt.blueprint is not None:
+                    for pref in learned_prefixes:
+                        if pref not in rt.blueprint.detail_url_substrings:
+                            rt.blueprint.detail_url_substrings.append(pref)
+
             self._record_page_log(
                 rt,
                 url=page.url,
@@ -358,14 +454,12 @@ class ResearchOrchestrator:
                 relevance_reason=evaluation.reason,
             )
 
-            # Save partial listing preview fields keyed by canonical URL for later merging
             for preview in evaluation.listing_previews:
                 p_canonical = canonicalize_url(preview.url, base_url=page.url)
                 rt.listing_previews[p_canonical] = self._map_preview_fields(
                     preview.fields, state.schema_def
                 )
 
-            # Record skipped candidate links so progress counters reflect intelligent filtering
             for skipped in evaluation.skipped_links:
                 s_canonical = canonicalize_url(skipped.url, base_url=page.url)
                 if s_canonical not in rt.visited_canonicals:
@@ -379,7 +473,6 @@ class ResearchOrchestrator:
                         relevance_reason=skipped.reason,
                     )
 
-            # Enqueue relevant same-domain links
             for raw_url in evaluation.relevant_urls:
                 full_url = canonicalize_url(raw_url, base_url=page.url)
                 if not same_domain(full_url, state.domain):
@@ -399,7 +492,6 @@ class ResearchOrchestrator:
                         status="queued",
                     )
 
-            # Enqueue next pagination page (link URL) or remember JS "Load More" button handle
             if evaluation.pagination_url:
                 next_page_url = canonicalize_url(
                     evaluation.pagination_url, base_url=page.url
@@ -422,32 +514,79 @@ class ResearchOrchestrator:
             elif evaluation.pagination_handle and rt.paginate_clicks < 50:
                 rt.pending_paginate_handle = evaluation.pagination_handle
 
-            # If button-based "Load More" exists and no new links remain queued, click it
             if rt.pending_paginate_handle and not rt.url_queue:
                 handle_to_click = rt.pending_paginate_handle
                 rt.pending_paginate_handle = None
                 rt.paginate_clicks += 1
                 state.stats.queued_pages = 0
-                return state, NextAction(
+                return NextAction(
                     action_type="paginate",
                     target_handle=handle_to_click,
                     reason="Clicking Load More / Next button to reveal additional listings.",
                 )
 
-            # If infinite scroll exists and no new links were queued yet, allow controlled scrolling
             if page.has_infinite_scroll and not rt.url_queue and rt.scroll_attempts < 5:
                 rt.scroll_attempts += 1
                 state.stats.queued_pages = len(rt.url_queue)
-                return state, NextAction(
+                return NextAction(
                     action_type="scroll",
                     reason="Scrolling to load additional items from infinite-scroll listing.",
                 )
 
             state.stats.queued_pages = len(rt.url_queue)
-            return state, self._decide_next_action(rt)
+            return None
 
-        # Detail page -> extract structured fields, merge with listing preview, and deduplicate
-        extraction = rt.llm.extract_record(state.objective, state.schema_def, page)
+        # Detail page -> extract via blueprint (or learn blueprint on first sample detail page)
+        self._extract_detail_page(rt, page, canonical)
+        return None
+
+    def _extract_detail_page(
+        self, rt: _TaskRuntime, page: PageSnapshot, canonical: str
+    ) -> None:
+        state = rt.state
+        extraction = None
+
+        if rt.blueprint is not None:
+            bp_result, coverage = extract_record_with_blueprint(
+                rt.blueprint, state.schema_def, page
+            )
+            # Accept locally unless a rich page yielded 0 fields (rare outlier layout)
+            is_outlier = (
+                bp_result.is_relevant
+                and coverage == 0.0
+                and len(page.main_text) >= 250
+                and rt.ai_fallback_calls < _MAX_AI_OUTLIER_FALLBACKS
+            )
+            if not is_outlier:
+                extraction = bp_result
+                state.stats.blueprint_hits += 1
+            else:
+                rt.ai_fallback_calls += 1
+
+        if extraction is None:
+            extraction = rt.llm.extract_record(state.objective, state.schema_def, page)
+            state.stats.ai_calls_used += 1
+
+            # Synthesize the reusable site blueprint once on the FIRST relevant detail page!
+            if extraction.is_relevant and rt.blueprint is None:
+                bp = rt.llm.synthesize_blueprint(
+                    state.objective,
+                    state.research_plan,
+                    state.schema_def,
+                    page,
+                    extraction.fields,
+                )
+                state.stats.ai_calls_used += 1
+                for pref in rt.listing_url_patterns:
+                    if pref not in bp.detail_url_substrings:
+                        bp.detail_url_substrings.append(pref)
+                # Also learn URL prefix from this sample detail page itself
+                for pref in learn_detail_url_substrings([canonical]):
+                    if pref not in bp.detail_url_substrings:
+                        bp.detail_url_substrings.append(pref)
+                rt.blueprint = bp
+                state.stats.blueprint_active = True
+
         if not extraction.is_relevant:
             state.stats.pages_skipped += 1
             self._record_page_log(
@@ -458,9 +597,8 @@ class ResearchOrchestrator:
                 status="skipped",
                 relevance_reason=extraction.reason,
             )
-            return state, self._decide_next_action(rt)
+            return
 
-        # Combine listing preview fields (if any) with detail page fields
         combined_fields = dict(rt.listing_previews.get(canonical, {}))
         for k, v in extraction.fields.items():
             if v is not None:
@@ -477,7 +615,6 @@ class ResearchOrchestrator:
         )
         state.stats.records_extracted = len(state.records)
         state.stats.queued_pages = len(rt.url_queue)
-        return state, self._decide_next_action(rt)
 
     # --- 4. Record Inspection, User Editing & Zero-Storage Wipe ---
 
@@ -567,15 +704,36 @@ class ResearchOrchestrator:
             ).strip()
             return NextAction(action_type="finish", reason=state.notice)
 
-        while rt.url_queue:
+        # Drain any already-visited URLs from the front of the queue
+        pending_batch: list[str] = []
+        max_pop = rt.batch_size if (rt.supports_batch and rt.blueprint is not None) else 1
+        if state.limits.max_pages is not None:
+            remaining_budget = max(0, state.limits.max_pages - state.stats.pages_visited)
+            max_pop = min(max_pop, remaining_budget)
+
+        while rt.url_queue and len(pending_batch) < max_pop:
             next_url = rt.url_queue.pop(0)
             canonical = canonicalize_url(next_url)
             if canonical in rt.visited_canonicals:
                 continue
+            pending_batch.append(next_url)
+
+        if len(pending_batch) > 1:
+            state.stats.queued_pages = len(rt.url_queue)
+            return NextAction(
+                action_type="batch_navigate",
+                batch_urls=pending_batch,
+                reason=(
+                    f"Fetching {len(pending_batch)} pages in parallel via learned blueprint "
+                    f"({len(rt.url_queue)} remaining in queue)."
+                ),
+            )
+
+        if len(pending_batch) == 1:
             state.stats.queued_pages = len(rt.url_queue)
             return NextAction(
                 action_type="navigate",
-                target_url=next_url,
+                target_url=pending_batch[0],
                 reason=f"Visiting queued page ({len(rt.url_queue)} remaining in queue).",
             )
 

@@ -17,6 +17,7 @@ from app.models.research import (
     ExtractedRecord,
     PlanResearchRequest,
     RecordUpdateRequest,
+    StepBatchRequest,
     StepResearchRequest,
     StepResearchResponse,
     TaskSessionState,
@@ -80,6 +81,8 @@ def plan_research_task(
         initial_page=payload.initial_page,
         limits=payload.limits,
         llm_override=llm_override,
+        supports_batch=payload.supports_batch,
+        batch_size=payload.batch_size,
     )
 
 
@@ -145,6 +148,23 @@ def submit_research_step(
         page_error=payload.page_error,
         failed_url=payload.failed_url,
     )
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Research session not found or already forgotten.",
+        )
+    state, next_action = result
+    return StepResearchResponse(task=state, next_action=next_action)
+
+
+@router.post("/{task_id}/step-batch", response_model=StepResearchResponse)
+def submit_research_step_batch(
+    task_id: str,
+    payload: StepBatchRequest,
+    orchestrator: ResearchOrchestrator = Depends(get_orchestrator),
+) -> StepResearchResponse:
+    """Process a parallel batch of fetched pages in one round-trip for 1,000s-of-rows speed."""
+    result = orchestrator.process_batch(task_id=task_id, items=payload.items)
     if result is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

@@ -1,0 +1,356 @@
+"""Deterministic site-blueprint evaluator & extractor (0 LLM calls per row)."""
+
+from collections import Counter
+import re
+from typing import Any
+from urllib.parse import urlparse
+
+from app.engine.llm_client import (
+    ExtractionResult,
+    ListingPreview,
+    PageEvaluation,
+    SkippedLink,
+    _column_match_tokens,
+    _find_matching_kv,
+    _keyword_match_score,
+    _strip_sidebar_recommendations,
+)
+from app.models.research import (
+    DatasetSchema,
+    FieldExtractionRule,
+    PageSnapshot,
+    ResearchPlan,
+    SiteExtractionBlueprint,
+)
+
+_PRICE_RE = re.compile(r"(?:₹|\$|€|£)\s?\d[\d,]*(?:\.\d{1,2})?")
+_EXCLUDE_PATH_HINTS = (
+    "/cart",
+    "/checkout",
+    "/login",
+    "/signin",
+    "/signup",
+    "/register",
+    "/account",
+    "/privacy",
+    "/terms",
+    "/contact",
+    "/about",
+)
+
+
+def learn_detail_url_substrings(urls: list[str]) -> list[str]:
+    """Infer common detail-page URL path prefixes (e.g. '/products/', '/recipes/') from samples."""
+    prefixes: Counter[str] = Counter()
+    for url in urls:
+        parsed = urlparse(url)
+        parts = [p for p in parsed.path.split("/") if p]
+        if len(parts) >= 2:
+            prefixes[f"/{parts[0].lower()}/"] += 1
+        elif len(parts) == 1 and "." in parts[0]:
+            # Single-segment paths like /hose-101.html
+            continue
+    return [pref for pref, count in prefixes.most_common(4) if count >= 1]
+
+
+def _url_matches_any(url: str, patterns: list[str]) -> bool:
+    low = url.lower()
+    return any(p.lower() in low for p in patterns if p)
+
+
+def _is_likely_detail_page(
+    snapshot: PageSnapshot, blueprint: SiteExtractionBlueprint | None
+) -> bool:
+    """Fast check whether a fetched page is a detail page (skipping listing evaluation)."""
+    if snapshot.page_hint == "detail":
+        return True
+    if snapshot.page_hint in ("listing", "search", "home"):
+        return False
+    if snapshot.pagination_controls:
+        return False
+    if blueprint and blueprint.detail_url_substrings:
+        if _url_matches_any(snapshot.url, blueprint.detail_url_substrings):
+            return True
+    return len(snapshot.candidate_links) < 6 and (
+        len(snapshot.main_text) >= 120 or len(snapshot.structured_blocks) >= 2
+    )
+
+
+def evaluate_listing_with_blueprint(
+    blueprint: SiteExtractionBlueprint,
+    plan: ResearchPlan,
+    snapshot: PageSnapshot,
+) -> PageEvaluation | None:
+    """Deterministically evaluate a listing/pagination page using learned site patterns."""
+    keywords = blueprint.relevance_keywords or plan.topic_keywords
+    if not keywords:
+        return None
+
+    # Only handle pages that actually look like listing/search/home pages
+    if _is_likely_detail_page(snapshot, blueprint):
+        return PageEvaluation(
+            page_kind="detail",
+            is_relevant=True,
+            reason="Matched detail page shape via learned site blueprint.",
+        )
+
+    if not snapshot.candidate_links and not snapshot.pagination_controls:
+        return None
+
+    relevant_urls: list[str] = []
+    skipped_links: list[SkippedLink] = []
+    previews: list[ListingPreview] = []
+    min_matches = max(1, min(len(keywords), 2 if len(keywords) >= 2 else 1))
+
+    for link in snapshot.candidate_links:
+        if not link.href:
+            continue
+        if link.section in ("sidebar", "footer", "nav"):
+            skipped_links.append(
+                SkippedLink(
+                    url=link.href,
+                    reason=f"Skipped {link.section} link to avoid unrelated recommendations.",
+                )
+            )
+            continue
+        if _url_matches_any(link.href, list(_EXCLUDE_PATH_HINTS) + blueprint.exclude_url_substrings):
+            skipped_links.append(
+                SkippedLink(url=link.href, reason="Skipped non-content navigation URL.")
+            )
+            continue
+
+        haystack = f"{link.text} {link.snippet} {link.href}"
+        score, matched = _keyword_match_score(haystack, keywords)
+        url_boost = 1 if _url_matches_any(link.href, blueprint.detail_url_substrings) else 0
+
+        if score >= min_matches or (score >= 1 and url_boost == 1 and len(keywords) <= 2):
+            if link.href not in relevant_urls:
+                relevant_urls.append(link.href)
+            preview_fields: dict[str, Any] = {}
+            if link.text.strip():
+                preview_fields["__title__"] = link.text.strip()
+            price_match = _PRICE_RE.search(f"{link.text} {link.snippet}")
+            if price_match:
+                preview_fields["__price__"] = price_match.group(0)
+            if preview_fields:
+                previews.append(ListingPreview(url=link.href, fields=preview_fields))
+        else:
+            skipped_links.append(
+                SkippedLink(
+                    url=link.href,
+                    reason=f"Blueprint filter skipped '{link.text or link.href}' (matched {matched or ['none']}).",
+                )
+            )
+
+    pagination_url: str | None = None
+    pagination_handle: str | None = None
+    for pg in snapshot.pagination_controls:
+        label = f"{pg.text} {pg.aria_label or ''}".lower()
+        if any(tok in label for tok in ("next", "more", "›", "»")) or pg.role == "pagination":
+            if pg.href:
+                pagination_url = pg.href
+                break
+            if pg.handle and pagination_handle is None:
+                pagination_handle = pg.handle
+
+    # If zero relevant links and no pagination were found on a non-empty listing page,
+    # return None so the orchestrator can optionally fall back to the LLM.
+    if not relevant_urls and not pagination_url and not pagination_handle and snapshot.candidate_links:
+        return None
+
+    return PageEvaluation(
+        page_kind="listing",
+        is_relevant=True,
+        reason=(
+            f"Blueprint evaluated listing page locally: queued {len(relevant_urls)} item(s), "
+            f"skipped {len(skipped_links)}."
+        ),
+        relevant_urls=relevant_urls,
+        skipped_links=skipped_links,
+        listing_previews=previews,
+        pagination_url=pagination_url,
+        pagination_handle=pagination_handle,
+    )
+
+
+def _parse_page_kv_and_sections(
+    snapshot: PageSnapshot, primary_body: str
+) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    """Build normalized lookup maps for structured_blocks, inline Label: Value lines, and sections."""
+    block_kv: dict[str, str] = {}
+    for block in snapshot.structured_blocks:
+        for k, v in block.items():
+            ck = k.strip().lower()
+            cv = v.strip()
+            if ck and cv and ck not in block_kv:
+                block_kv[ck] = cv
+
+    text_kv: dict[str, str] = {}
+    section_lines: dict[str, list[str]] = {}
+    current_section: str | None = None
+
+    for raw_line in primary_body.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        kv_match = re.match(r"^([A-Za-z][A-Za-z0-9 /\-()#]{1,45})\s*:\s*(.+)$", line)
+        if kv_match:
+            lbl = kv_match.group(1).strip().lower()
+            val = kv_match.group(2).strip()
+            if lbl not in text_kv:
+                text_kv[lbl] = val
+            current_section = None
+            continue
+
+        heading_match = re.match(r"^#{1,4}\s*(.+?)\s*$", line) or re.match(
+            r"^([A-Za-z][A-Za-z0-9 /\-]{1,35})\s*:\s*$", line
+        )
+        if heading_match:
+            current_section = heading_match.group(1).strip().lower()
+            section_lines.setdefault(current_section, [])
+            continue
+
+        if current_section is not None:
+            section_lines[current_section].append(line)
+
+    sections_kv = {
+        sec: "\n".join(lines) for sec, lines in section_lines.items() if lines
+    }
+    return block_kv, text_kv, sections_kv
+
+
+def _extract_by_rule(
+    rule: FieldExtractionRule,
+    block_kv: dict[str, str],
+    text_kv: dict[str, str],
+    sections_kv: dict[str, str],
+    primary_body: str,
+    title: str,
+) -> str | None:
+    # 1. Exact structured_block keys learned by the blueprint (JSON-LD, <dl>, <table>)
+    for bkey in rule.structured_block_keys:
+        val = block_kv.get(bkey.strip().lower())
+        if val:
+            return val
+
+    # 2. Learned text labels in structured_blocks, inline Label: Value, or multiline sections
+    for lbl in rule.text_labels:
+        norm = lbl.strip().lower()
+        if rule.multiline_section and norm in sections_kv:
+            return sections_kv[norm]
+        if norm in block_kv:
+            return block_kv[norm]
+        if norm in text_kv:
+            return text_kv[norm]
+        if norm in sections_kv:
+            return sections_kv[norm]
+
+    # 3. Optional safe regex pattern learned by the blueprint
+    if rule.regex_pattern:
+        try:
+            m = re.search(rule.regex_pattern, primary_body, flags=re.IGNORECASE)
+            if m:
+                val = m.group(1) if m.lastindex else m.group(0)
+                if val and val.strip():
+                    return val.strip()
+        except re.error:
+            pass
+
+    # 4. Title rule for primary entity name
+    if rule.from_title and title.strip():
+        clean_title = re.split(r"\s+[\-|–|]\s+", title.strip())[0].strip()
+        if clean_title:
+            return clean_title
+
+    return None
+
+
+def extract_record_with_blueprint(
+    blueprint: SiteExtractionBlueprint,
+    schema: DatasetSchema,
+    snapshot: PageSnapshot,
+) -> tuple[ExtractionResult, float]:
+    """
+    Deterministically extract one record using the learned SiteExtractionBlueprint.
+
+    Returns (ExtractionResult, coverage_ratio) where coverage_ratio is the fraction
+    of non-URL schema columns populated. Never fabricates missing values.
+    """
+    primary_body = _strip_sidebar_recommendations(snapshot.main_text)
+    primary_text = f"{snapshot.title}\n{primary_body}"
+
+    # Verify relevance against learned keywords (ignoring sidebars)
+    keywords = blueprint.relevance_keywords
+    if keywords:
+        min_matches = max(1, min(len(keywords), 2 if len(keywords) >= 2 else 1))
+        score, matched = _keyword_match_score(primary_text, keywords)
+        if score < min_matches:
+            return (
+                ExtractionResult(
+                    is_relevant=False,
+                    reason=(
+                        f"Blueprint rejected '{snapshot.title}': insufficient topic match "
+                        f"(matched {matched or ['none']})."
+                    ),
+                    fields={},
+                ),
+                0.0,
+            )
+
+    block_kv, text_kv, sections_kv = _parse_page_kv_and_sections(snapshot, primary_body)
+    combined_kv = {**sections_kv, **text_kv, **block_kv}
+    rule_map = {r.column_key: r for r in blueprint.field_rules}
+
+    extracted: dict[str, Any] = {}
+    non_url_total = 0
+    non_url_filled = 0
+
+    for idx, col in enumerate(schema.columns):
+        if col.key == "source_url" or col.type == "url":
+            extracted[col.key] = snapshot.url
+            continue
+
+        non_url_total += 1
+        rule = rule_map.get(col.key)
+        val: str | None = None
+
+        if rule is not None:
+            val = _extract_by_rule(
+                rule,
+                block_kv,
+                text_kv,
+                sections_kv,
+                primary_body,
+                snapshot.title,
+            )
+
+        # Gentle token-overlap fallback across structured_blocks & parsed labels
+        if val is None:
+            val = _find_matching_kv(_column_match_tokens(col), combined_kv)
+
+        # Primary name/title fallback if rule omitted from_title
+        if val is None and idx == 0 and any(
+            tok in col.key.lower() for tok in ("name", "title")
+        ):
+            clean_title = re.split(r"\s+[\-|–|]\s+", snapshot.title.strip())[0].strip()
+            val = clean_title or None
+
+        if val is None and col.type == "currency":
+            pm = _PRICE_RE.search(primary_body)
+            if pm:
+                val = pm.group(0)
+
+        extracted[col.key] = val  # Strictly None if unavailable — never fabricated!
+        if val is not None:
+            non_url_filled += 1
+
+    coverage = (non_url_filled / non_url_total) if non_url_total > 0 else 1.0
+    return (
+        ExtractionResult(
+            is_relevant=True,
+            reason=f"Extracted locally via learned site blueprint ({non_url_filled}/{non_url_total} fields).",
+            fields=extracted,
+        ),
+        coverage,
+    )
+
