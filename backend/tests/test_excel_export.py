@@ -2,12 +2,15 @@
 
 import io
 import json
+import time
 
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 
 from app.config import Settings
+from app.export.exporters import build_xlsx_bytes
 from app.main import create_app
+from app.models.research import ColumnSchema, DatasetSchema, ExtractedRecord
 
 
 def _make_client() -> TestClient:
@@ -235,3 +238,74 @@ def test_excel_export_formatting_for_paneer_recipes_multiline_and_numbers() -> N
     # Manual forget endpoint also wipes session immediately
     assert client.delete(f"/api/v1/research/{task_id}").status_code == 204
     assert client.get(f"/api/v1/research/{task_id}").status_code == 404
+
+
+def test_streaming_xlsx_handles_2000_rows_fast_with_hyperlinks_and_filters() -> None:
+    """Verify write_only streaming mode cleanly builds a 2,000-row workbook with full formatting."""
+    schema = DatasetSchema(
+        dataset_name="PartsASAP_Hydraulic_Hoses",
+        primary_sheet="Parts",
+        columns=[
+            ColumnSchema(key="product_name", label="Product Name", type="text", sheet_name="Parts"),
+            ColumnSchema(key="product_code", label="Product Code", type="text", sheet_name="Parts"),
+            ColumnSchema(key="diameter", label="Diameter", type="text", sheet_name="Parts"),
+            ColumnSchema(key="pressure", label="Pressure Rating", type="text", sheet_name="Parts"),
+            ColumnSchema(key="length", label="Length", type="text", sheet_name="Parts"),
+            ColumnSchema(key="price", label="Price", type="currency", sheet_name="Parts"),
+            ColumnSchema(key="source_url", label="Source URL", type="url", sheet_name="Parts"),
+        ],
+    )
+
+    records = [
+        ExtractedRecord(
+            id=f"rec-{i}",
+            sheet_name="Parts",
+            entity_key=f"code:part-{i:05d}",
+            data={
+                "product_name": f"Hydraulic Agricultural Hose #{i:05d}",
+                "product_code": f"PART-{i:05d}",
+                "diameter": f"{12 + (i % 6) * 4} mm",
+                "pressure": f"{2500 + (i % 4) * 500} PSI",
+                "length": None if i % 5 == 0 else f"{25 + (i % 3) * 25} ft",
+                "price": f"${39 + (i % 120)}.95",
+                "source_url": f"https://parts-site.example/p/part-{i:05d}",
+            },
+            source_urls=[f"https://parts-site.example/p/part-{i:05d}"],
+        )
+        for i in range(1, 2001)
+    ]
+
+    t0 = time.perf_counter()
+    xlsx_bytes = build_xlsx_bytes(
+        schema=schema,
+        records=records,
+        summary_meta={
+            "objective": "Find all hydraulic hoses",
+            "domain": "parts-site.example",
+            "pages_visited": 2050,
+            "pages_skipped": 40,
+            "ai_calls_used": 4,
+            "blueprint_hits": 2048,
+            "ai_provider": "gemini",
+        },
+    )
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 10.0, f"2,000-row streaming export took too long ({elapsed:.2f}s)"
+    assert len(xlsx_bytes) > 50_000
+
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    assert "Parts" in wb.sheetnames
+    assert "Research Summary" in wb.sheetnames
+    ws = wb["Parts"]
+    assert ws.max_row == 2001  # 1 header + 2,000 unique parts
+    assert ws.freeze_panes == "A2"
+    assert ws.auto_filter.ref == "A1:G2001"
+    assert ws.cell(row=1, column=1).value == "Product Name"
+    assert ws.cell(row=2, column=2).value == "PART-00001"
+    assert ws.cell(row=2, column=7).hyperlink is not None
+    assert ws.cell(row=2, column=7).hyperlink.target == "https://parts-site.example/p/part-00001"
+    # Row 6 corresponds to i=5 -> Length was None -> stays blank!
+    assert ws.cell(row=6, column=5).value is None
+    assert ws.cell(row=2001, column=2).value == "PART-02000"
+    wb.close()
+
