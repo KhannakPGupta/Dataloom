@@ -21,6 +21,7 @@ ActionType = Literal[
     "search",
     "click",
     "navigate",
+    "batch_navigate",
     "paginate",
     "scroll",
     "pause_for_user",
@@ -108,12 +109,35 @@ class PageSnapshot(BaseModel):
     detected_blocker: BlockerType = "none"
 
 
+class FieldExtractionRule(BaseModel):
+    """Reusable deterministic rule for extracting one schema column on a specific website."""
+
+    column_key: str
+    structured_block_keys: list[str] = Field(default_factory=list)
+    text_labels: list[str] = Field(default_factory=list)
+    regex_pattern: str | None = None
+    from_title: bool = False
+    multiline_section: bool = False
+
+
+class SiteExtractionBlueprint(BaseModel):
+    """Site-specific extraction blueprint learned once from sample pages and reused for 1,000s."""
+
+    domain: str
+    detail_url_substrings: list[str] = Field(default_factory=list)
+    exclude_url_substrings: list[str] = Field(default_factory=list)
+    relevance_keywords: list[str] = Field(default_factory=list)
+    field_rules: list[FieldExtractionRule] = Field(default_factory=list)
+    learned_from_urls: list[str] = Field(default_factory=list)
+
+
 class NextAction(BaseModel):
-    """Single safe browser instruction returned to the Chrome extension."""
+    """Single safe browser instruction (or parallel batch of URLs) for the Chrome extension."""
 
     action_type: ActionType
     target_handle: str | None = None
     target_url: str | None = None
+    batch_urls: list[str] = Field(default_factory=list)
     query: str | None = None
     reason: str
     requires_confirmation: bool = False
@@ -162,6 +186,9 @@ class TaskStats(BaseModel):
     pages_skipped: int = 0
     pages_failed: int = 0
     queued_pages: int = 0
+    ai_calls_used: int = 0
+    blueprint_hits: int = 0
+    blueprint_active: bool = False
     limit_reached: bool = False
     more_results_may_exist: bool = False
 
@@ -205,6 +232,8 @@ class PlanResearchRequest(BaseModel):
     objective: str = Field(..., min_length=5, max_length=2000)
     initial_page: PageSnapshot
     limits: TaskLimits | None = None
+    supports_batch: bool = False
+    batch_size: int = Field(default=6, ge=1, le=12)
 
 
 class UpdateTaskConfigRequest(BaseModel):
@@ -216,6 +245,12 @@ class StepResearchRequest(BaseModel):
     page: PageSnapshot | None = None
     page_error: str | None = None
     failed_url: str | None = None
+
+
+class StepBatchRequest(BaseModel):
+    """Submit a parallel batch of fetched pages in a single HTTP round-trip."""
+
+    items: list[StepResearchRequest] = Field(default_factory=list)
 
 
 class StepResearchResponse(BaseModel):

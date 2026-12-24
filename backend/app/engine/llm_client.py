@@ -13,10 +13,12 @@ from app.models.research import (
     ColumnSchema,
     ColumnType,
     DatasetSchema,
+    FieldExtractionRule,
     PageKind,
     PageSnapshot,
     ResearchPlan,
     ResearchStepPlan,
+    SiteExtractionBlueprint,
 )
 
 
@@ -85,6 +87,18 @@ class LLMClient(ABC):
     ) -> ExtractionResult:
         raise NotImplementedError
 
+    @abstractmethod
+    def synthesize_blueprint(
+        self,
+        objective: str,
+        plan: ResearchPlan,
+        schema: DatasetSchema,
+        snapshot: PageSnapshot,
+        sample_fields: dict[str, Any],
+    ) -> SiteExtractionBlueprint:
+        """Learn reusable site-specific extraction rules from a sample detail page."""
+        raise NotImplementedError
+
 
 # =====================================================================
 # 1. GOOGLE GEMINI CLIENT (Free Tier Compatible, Strict Structured JSON)
@@ -118,6 +132,13 @@ class _GeminiExtractionResult(BaseModel):
     is_relevant: bool
     reason: str
     fields: list[_GeminiKV] = Field(default_factory=list)
+
+
+class _GeminiBlueprintOutput(BaseModel):
+    """Gemini-safe structured output for learning a reusable site extraction blueprint."""
+
+    relevance_keywords: list[str] = Field(default_factory=list)
+    field_rules: list[FieldExtractionRule] = Field(default_factory=list)
 
 
 def _extract_retry_delay_seconds(err_msg: str, attempt: int) -> float:
@@ -308,6 +329,59 @@ class GeminiLLMClient(LLMClient):
             is_relevant=raw.is_relevant,
             reason=raw.reason,
             fields=fields_dict,
+        )
+
+    def synthesize_blueprint(
+        self,
+        objective: str,
+        plan: ResearchPlan,
+        schema: DatasetSchema,
+        snapshot: PageSnapshot,
+        sample_fields: dict[str, Any],
+    ) -> SiteExtractionBlueprint:
+        system_prompt = (
+            "You are Dataloom's blueprint synthesizer. You are shown ONE sample detail page "
+            "from a website plus the values already extracted from it. "
+            "Produce a reusable FieldExtractionRule for EVERY non-URL column in `columns` so "
+            "Dataloom can extract 1,000+ other pages on this exact same website locally without "
+            "calling an LLM on every page. "
+            "For each column, list exact keys from `structured_blocks` that contain its value, "
+            "common `text_labels` (like 'Part Number', 'SKU', 'Diameter', 'Cooking Time') "
+            "seen before ':' in `main_text`, set `from_title=true` if the primary name comes from "
+            "the page title, set `multiline_section=true` if the field is a multi-line section "
+            "(like Ingredients or Instructions), and optionally add a simple Python regex with "
+            "1 capturing group if helpful. Never invent fake rules."
+        )
+        structured_keys: list[str] = []
+        for block in snapshot.structured_blocks[:120]:
+            for k in block.keys():
+                if k not in structured_keys:
+                    structured_keys.append(k)
+
+        payload = {
+            "objective": objective,
+            "domain": snapshot.domain,
+            "topic_keywords": plan.topic_keywords,
+            "columns": [c.model_dump() for c in schema.columns],
+            "sample_url": snapshot.url,
+            "sample_title": snapshot.title,
+            "sample_structured_keys": structured_keys,
+            "sample_extracted_fields": [
+                {"key": k, "value": None if v is None else str(v)[:300]}
+                for k, v in sample_fields.items()
+            ],
+            "sample_main_text": snapshot.main_text[:8000],
+        }
+        raw: _GeminiBlueprintOutput = self._generate_structured(
+            system_instruction=system_prompt,
+            user_payload=payload,
+            response_model=_GeminiBlueprintOutput,
+        )
+        return SiteExtractionBlueprint(
+            domain=snapshot.domain,
+            relevance_keywords=raw.relevance_keywords or plan.topic_keywords,
+            field_rules=raw.field_rules,
+            learned_from_urls=[snapshot.url],
         )
 
 
@@ -839,6 +913,89 @@ class MockLLMClient(LLMClient):
             is_relevant=True,
             reason=f"Extracted grounded fields (matched keywords: {', '.join(matched)}).",
             fields=extracted,
+        )
+
+    def synthesize_blueprint(
+        self,
+        objective: str,
+        plan: ResearchPlan,
+        schema: DatasetSchema,
+        snapshot: PageSnapshot,
+        sample_fields: dict[str, Any],
+    ) -> SiteExtractionBlueprint:
+        """Deterministically synthesize a reusable site blueprint from the sample page."""
+        _, keywords = _extract_target_and_keywords(objective)
+        rules: list[FieldExtractionRule] = []
+
+        # Collect actual keys observed in structured_blocks & main_text on this sample page
+        observed_block_keys: list[str] = []
+        for block in snapshot.structured_blocks:
+            for k in block.keys():
+                if k.strip():
+                    observed_block_keys.append(k.strip())
+
+        observed_text_labels: list[str] = []
+        observed_sections: set[str] = set()
+        for raw_line in snapshot.main_text.splitlines():
+            line = raw_line.strip()
+            kv_m = re.match(r"^([A-Za-z][A-Za-z0-9 /\-()]{1,40})\s*:\s*(.+)$", line)
+            if kv_m:
+                observed_text_labels.append(kv_m.group(1).strip())
+                continue
+            sec_m = re.match(r"^#{1,4}\s*(.+?)\s*$", line) or re.match(
+                r"^([A-Za-z][A-Za-z0-9 /\-]{1,35})\s*:\s*$", line
+            )
+            if sec_m:
+                observed_sections.add(sec_m.group(1).strip().lower())
+
+        for idx, col in enumerate(schema.columns):
+            if col.key == "source_url" or col.type == "url":
+                continue
+
+            col_tokens = _column_match_tokens(col)
+            matched_block_keys = [
+                k
+                for k in observed_block_keys
+                if _find_matching_kv(col_tokens, {k.lower(): "1"}) is not None
+            ]
+            matched_labels = [
+                lbl
+                for lbl in observed_text_labels
+                if _find_matching_kv(col_tokens, {lbl.lower(): "1"}) is not None
+            ]
+            # Always include the column's own label & key words as fallback labels
+            if col.label not in matched_labels:
+                matched_labels.append(col.label)
+
+            from_title = idx == 0 and any(
+                tok in col.key.lower() for tok in ("name", "title")
+            )
+            is_multiline = col.type == "list" or any(
+                _find_matching_kv(col_tokens, {sec: "1"}) is not None
+                for sec in observed_sections
+            )
+            regex_pattern = (
+                r"((?:₹|\$|€|£)\s?\d[\d,]*(?:\.\d{1,2})?)"
+                if col.type == "currency"
+                else None
+            )
+
+            rules.append(
+                FieldExtractionRule(
+                    column_key=col.key,
+                    structured_block_keys=list(dict.fromkeys(matched_block_keys)),
+                    text_labels=list(dict.fromkeys(matched_labels)),
+                    regex_pattern=regex_pattern,
+                    from_title=from_title,
+                    multiline_section=is_multiline,
+                )
+            )
+
+        return SiteExtractionBlueprint(
+            domain=snapshot.domain,
+            relevance_keywords=plan.topic_keywords or keywords,
+            field_rules=rules,
+            learned_from_urls=[snapshot.url],
         )
 
 
