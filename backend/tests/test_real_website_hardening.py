@@ -109,23 +109,12 @@ def test_gemini_client_retries_429_and_uses_strict_gemini_safe_schemas() -> None
 
 def test_direct_listing_and_button_load_more_pagination() -> None:
     """When already on a category listing page with a Load More button, harvest directly."""
-    settings = Settings(
-        _env_file=None,
-        database_url="sqlite:///:memory:",
-        jwt_secret_key="hardening-test-secret-key-at-least-32-bytes",
-        llm_provider="mock",
-    )
+    settings = Settings(_env_file=None, llm_provider="mock")
     client = TestClient(create_app(settings))
-    token = client.post(
-        "/api/v1/auth/signup",
-        json={"email": "real@example.com", "password": "Password123!"},
-    ).json()["access_token"]
-    headers = {"Authorization": f"Bearer {token}"}
 
     # User is ALREADY on a category page that ALSO has a header search bar + Load More button
     plan_resp = client.post(
         "/api/v1/research/plan",
-        headers=headers,
         json={
             "objective": "Find all agricultural hoses and collect product names and prices.",
             "initial_page": {
@@ -163,14 +152,13 @@ def test_direct_listing_and_button_load_more_pagination() -> None:
     assert task["research_plan"]["strategy"] == "direct_listing"  # Skips redundant search!
 
     # Start immediately navigates to first product detail page
-    s0 = client.post(f"/api/v1/research/{task['id']}/start", headers=headers).json()
+    s0 = client.post(f"/api/v1/research/{task['id']}/start").json()
     assert s0["next_action"]["action_type"] == "navigate"
     assert s0["next_action"]["target_url"] == "https://store.example/products/epdm-hose"
 
     # After finishing detail page 1, orchestrator triggers button-based Load More!
     s1 = client.post(
         f"/api/v1/research/{task['id']}/step",
-        headers=headers,
         json={
             "page": {
                 "url": "https://store.example/products/epdm-hose",
@@ -183,3 +171,4 @@ def test_direct_listing_and_button_load_more_pagination() -> None:
     ).json()
     assert s1["next_action"]["action_type"] == "paginate"
     assert s1["next_action"]["target_handle"] == "btn-load-more"
+

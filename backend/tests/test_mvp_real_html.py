@@ -236,7 +236,6 @@ def _snapshot_from_demo_url(url: str) -> dict:
 
 def _drive_full_site_research(
     client: TestClient,
-    headers: dict[str, str],
     *,
     start_url: str,
     search_results_url: str,
@@ -245,13 +244,12 @@ def _drive_full_site_research(
     initial_snap = _snapshot_from_demo_url(start_url)
     plan_resp = client.post(
         "/api/v1/research/plan",
-        headers=headers,
         json={"objective": objective, "initial_page": initial_snap},
     )
     assert plan_resp.status_code == 201
     task_id = plan_resp.json()["id"]
 
-    step_resp = client.post(f"/api/v1/research/{task_id}/start", headers=headers)
+    step_resp = client.post(f"/api/v1/research/{task_id}/start")
     assert step_resp.status_code == 200
     data = step_resp.json()
 
@@ -267,7 +265,6 @@ def _drive_full_site_research(
 
         step_resp = client.post(
             f"/api/v1/research/{task_id}/step",
-            headers=headers,
             json={"page": next_snap},
         )
         assert step_resp.status_code == 200
@@ -275,33 +272,22 @@ def _drive_full_site_research(
 
     export_resp = client.get(
         f"/api/v1/research/{task_id}/export",
-        headers=headers,
-        params={"format": "xlsx", "save_to_account": "true"},
+        params={"format": "xlsx", "auto_forget": "true"},
     )
     assert export_resp.status_code == 200
+    assert export_resp.headers["x-dataloom-forgotten"] == "true"
+    assert client.get(f"/api/v1/research/{task_id}").status_code == 404
     return data["task"], export_resp.content
 
 
 def test_mvp_acceptance_both_real_html_demo_sites_through_same_engine() -> None:
     """Proves Test A (Agricultural Hoses) and Test B (Paneer Recipes) on real HTML files."""
-    settings = Settings(
-        _env_file=None,
-        database_url="sqlite:///:memory:",
-        jwt_secret_key="mvp-real-html-acceptance-test-secret-32-bytes",
-        llm_provider="mock",
-    )
+    settings = Settings(_env_file=None, llm_provider="mock")
     client = TestClient(create_app(settings))
-    signup = client.post(
-        "/api/v1/auth/signup",
-        json={"email": "mvp@example.com", "password": "Password123!"},
-    )
-    assert signup.status_code == 201
-    headers = {"Authorization": f"Bearer {signup.json()['access_token']}"}
 
     # --- TEST A: Industrial Supplier Site (Agricultural Hoses) ---
     task_a, xlsx_a = _drive_full_site_research(
         client,
-        headers,
         start_url="http://demo.local/supplier/index.html",
         search_results_url="http://demo.local/supplier/search.html",
         objective=(
@@ -341,7 +327,6 @@ def test_mvp_acceptance_both_real_html_demo_sites_through_same_engine() -> None:
     # --- TEST B: Recipe Website (Paneer Recipes) via EXACT SAME ENGINE ---
     task_b, xlsx_b = _drive_full_site_research(
         client,
-        headers,
         start_url="http://demo.local/recipes/index.html",
         search_results_url="http://demo.local/recipes/search.html",
         objective=(
@@ -362,7 +347,3 @@ def test_mvp_acceptance_both_real_html_demo_sites_through_same_engine() -> None:
     assert "Product Code" not in headers_b  # Completely different dynamic schema!
     assert ws_b.max_row == 3  # 1 header + 2 paneer recipes
     wb_b.close()
-
-    # Both saved workbooks appear cleanly in the user's account
-    wbs = client.get("/api/v1/workbooks", headers=headers).json()
-    assert len(wbs) == 2

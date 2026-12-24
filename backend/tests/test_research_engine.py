@@ -6,31 +6,18 @@ from app.config import Settings
 from app.main import create_app
 
 
-def _make_authed_client() -> tuple[TestClient, dict[str, str]]:
-    settings = Settings(
-        _env_file=None,
-        database_url="sqlite:///:memory:",
-        jwt_secret_key="research-engine-test-secret-key-at-least-32-bytes",
-        llm_provider="mock",
-    )
-    client = TestClient(create_app(settings))
-    signup = client.post(
-        "/api/v1/auth/signup",
-        json={"email": "researcher@example.com", "password": "Password123!", "display_name": "Tester"},
-    )
-    assert signup.status_code == 201
-    token = signup.json()["access_token"]
-    return client, {"Authorization": f"Bearer {token}"}
+def _make_client() -> TestClient:
+    settings = Settings(_env_file=None, llm_provider="mock")
+    return TestClient(create_app(settings))
 
 
 def test_mvp_scenario_a_agricultural_hoses_multipage_merge_and_dedupe() -> None:
     """Test A: Supplier website research with search, pagination, filtering, merging & dedupe."""
-    client, headers = _make_authed_client()
+    client = _make_client()
 
     # 1. User opens supplier homepage and enters natural-language instruction
     plan_resp = client.post(
         "/api/v1/research/plan",
-        headers=headers,
         json={
             "objective": (
                 "Find all agricultural hoses available on this website. "
@@ -71,7 +58,7 @@ def test_mvp_scenario_a_agricultural_hoses_multipage_merge_and_dedupe() -> None:
     assert "Source URL" in col_labels
 
     # 2. User approves and starts the research -> engine tells extension to run site search
-    start_resp = client.post(f"/api/v1/research/{task_id}/start", headers=headers)
+    start_resp = client.post(f"/api/v1/research/{task_id}/start")
     assert start_resp.status_code == 200
     assert start_resp.json()["next_action"]["action_type"] == "search"
     assert start_resp.json()["next_action"]["target_handle"] == "el-search-1"
@@ -79,7 +66,6 @@ def test_mvp_scenario_a_agricultural_hoses_multipage_merge_and_dedupe() -> None:
     # 3. Search results page 1 (2 relevant hoses + 1 unrelated sprinkler + pagination to page 2)
     step1 = client.post(
         f"/api/v1/research/{task_id}/step",
-        headers=headers,
         json={
             "page": {
                 "url": "https://agrisupply.example/search?q=agricultural+hoses&page=1",
@@ -129,7 +115,6 @@ def test_mvp_scenario_a_agricultural_hoses_multipage_merge_and_dedupe() -> None:
     # 4. Detail page for Hose 101 (notice Price was only on listing page -> must MERGE!)
     step2 = client.post(
         f"/api/v1/research/{task_id}/step",
-        headers=headers,
         json={
             "page": {
                 "url": "https://agrisupply.example/products/hose-101",
@@ -153,7 +138,6 @@ def test_mvp_scenario_a_agricultural_hoses_multipage_merge_and_dedupe() -> None:
     # 5. Detail page for Hose 202 (missing Length -> must remain None and appear in missing_fields)
     step3 = client.post(
         f"/api/v1/research/{task_id}/step",
-        headers=headers,
         json={
             "page": {
                 "url": "https://agrisupply.example/products/hose-202",
@@ -179,7 +163,6 @@ def test_mvp_scenario_a_agricultural_hoses_multipage_merge_and_dedupe() -> None:
     # 6. Search results page 2 contains a duplicate of Hose 101 (with different URL alias) + no more pages
     step4 = client.post(
         f"/api/v1/research/{task_id}/step",
-        headers=headers,
         json={
             "page": {
                 "url": "https://agrisupply.example/search?page=2&q=agricultural+hoses",
@@ -206,7 +189,6 @@ def test_mvp_scenario_a_agricultural_hoses_multipage_merge_and_dedupe() -> None:
     # 7. Visit duplicate alias page -> same Product Code AG-HOSE-101 must deduplicate into 1 record!
     step5 = client.post(
         f"/api/v1/research/{task_id}/step",
-        headers=headers,
         json={
             "page": {
                 "url": "https://agrisupply.example/catalog/ag-hose-101-promo",
@@ -239,21 +221,13 @@ def test_mvp_scenario_a_agricultural_hoses_multipage_merge_and_dedupe() -> None:
     assert hose_202["data"]["length"] is None  # Never fabricated!
     assert "Length" in hose_202["missing_fields"]
 
-    # Lightweight history metadata saved automatically in SQLite
-    hist = client.get("/api/v1/research/history", headers=headers)
-    assert hist.status_code == 200
-    assert len(hist.json()) == 1
-    assert hist.json()[0]["domain"] == "agrisupply.example"
-    assert hist.json()[0]["records_extracted"] == 2
-
 
 def test_mvp_scenario_b_paneer_recipes_uses_same_engine_with_different_schema() -> None:
     """Test B: Completely different domain (recipes) through the exact same general-purpose engine."""
-    client, headers = _make_authed_client()
+    client = _make_client()
 
     plan_resp = client.post(
         "/api/v1/research/plan",
-        headers=headers,
         json={
             "objective": (
                 "Find all recipes containing paneer on this website. "
@@ -288,13 +262,12 @@ def test_mvp_scenario_b_paneer_recipes_uses_same_engine_with_different_schema() 
     assert "Instructions" in col_labels
     assert "Product Code" not in col_labels  # Dynamically generated — zero hose bleed-over!
 
-    start_resp = client.post(f"/api/v1/research/{task_id}/start", headers=headers)
+    start_resp = client.post(f"/api/v1/research/{task_id}/start")
     assert start_resp.json()["next_action"]["action_type"] == "search"
 
     # Listing page with 1 paneer recipe + 1 sidebar recommendation + 1 unrelated dish
     step1 = client.post(
         f"/api/v1/research/{task_id}/step",
-        headers=headers,
         json={
             "page": {
                 "url": "https://cookbooks.example/search?q=paneer",
@@ -336,7 +309,6 @@ def test_mvp_scenario_b_paneer_recipes_uses_same_engine_with_different_schema() 
     # Visit Palak Paneer detail page
     step2 = client.post(
         f"/api/v1/research/{task_id}/step",
-        headers=headers,
         json={
             "page": {
                 "url": "https://cookbooks.example/recipes/palak-paneer",
@@ -374,11 +346,10 @@ def test_mvp_scenario_b_paneer_recipes_uses_same_engine_with_different_schema() 
 
 def test_controls_schema_edit_limits_captcha_pause_and_retry() -> None:
     """Verify user controls: editable schema, page limit notice, CAPTCHA pause, and failed retry."""
-    client, headers = _make_authed_client()
+    client = _make_client()
 
     plan_resp = client.post(
         "/api/v1/research/plan",
-        headers=headers,
         json={
             "objective": "Find all upcoming tech events on this website and collect dates and venues.",
             "initial_page": {
@@ -416,20 +387,18 @@ def test_controls_schema_edit_limits_captcha_pause_and_retry() -> None:
     )
     cfg_resp = client.patch(
         f"/api/v1/research/{task_id}/config",
-        headers=headers,
         json={"schema_def": custom_schema, "limits": {"max_pages": 2, "max_duration_seconds": 120}},
     )
     assert cfg_resp.status_code == 200
     assert any(c["key"] == "ticket_type" for c in cfg_resp.json()["schema_def"]["columns"])
 
     # Start immediately evaluates listing page (page 1 of 2) and queues e-1 & e-2
-    start = client.post(f"/api/v1/research/{task_id}/start", headers=headers).json()
+    start = client.post(f"/api/v1/research/{task_id}/start").json()
     assert start["next_action"]["target_url"] == "https://events.example/e/ai-2026"
 
     # Simulate CAPTCHA blocker on e-1 -> must PAUSE and never bypass!
     captcha_step = client.post(
         f"/api/v1/research/{task_id}/step",
-        headers=headers,
         json={
             "page": {
                 "url": "https://events.example/e/ai-2026",
@@ -444,25 +413,23 @@ def test_controls_schema_edit_limits_captcha_pause_and_retry() -> None:
     assert "CAPTCHA" in captcha_step["next_action"]["reason"]
 
     # Resume -> continues to e-2, then simulate network failure -> retry-failed requeues it
-    resumed = client.post(f"/api/v1/research/{task_id}/resume", headers=headers).json()
+    resumed = client.post(f"/api/v1/research/{task_id}/resume").json()
     assert resumed["task"]["status"] == "running"
     assert resumed["next_action"]["target_url"] == "https://events.example/e/cloud-2026"
 
     err_step = client.post(
         f"/api/v1/research/{task_id}/step",
-        headers=headers,
         json={"page_error": "HTTP 503 Timeout", "failed_url": "https://events.example/e/cloud-2026"},
     ).json()
     assert err_step["task"]["stats"]["pages_failed"] == 1
 
-    retried = client.post(f"/api/v1/research/{task_id}/retry-failed", headers=headers).json()
+    retried = client.post(f"/api/v1/research/{task_id}/retry-failed").json()
     assert retried["task"]["status"] == "running"
     assert retried["next_action"]["target_url"] == "https://events.example/e/cloud-2026"
 
     # Visit e-2 -> reaches max_pages=2 cleanly and notifies user
     done_step = client.post(
         f"/api/v1/research/{task_id}/step",
-        headers=headers,
         json={
             "page": {
                 "url": "https://events.example/e/cloud-2026",
@@ -481,8 +448,8 @@ def test_controls_schema_edit_limits_captcha_pause_and_retry() -> None:
     # User edits record inline before export
     patched = client.patch(
         f"/api/v1/research/{task_id}/records/{rec_id}",
-        headers=headers,
         json={"data": {"venue": "Pune Grand Convention Hall"}},
     )
     assert patched.status_code == 200
     assert patched.json()["data"]["venue"] == "Pune Grand Convention Hall"
+
