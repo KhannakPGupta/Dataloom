@@ -45,6 +45,7 @@ export function App() {
 
   const [objective, setObjective] = useState("");
   const [task, setTask] = useState<TaskSessionState | null>(null);
+  const [forgetNotice, setForgetNotice] = useState<string | null>(null);
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -132,6 +133,7 @@ export function App() {
     if (!objective.trim()) return;
     setBusy(true);
     setError(null);
+    setForgetNotice(null);
 
     try {
       const tabRes = (await chrome.runtime.sendMessage({
@@ -264,17 +266,44 @@ export function App() {
     }
   }
 
-  async function handleDownload(format: ExportFormat, filename: string) {
+  async function handleDownload(
+    format: ExportFormat,
+    filename: string,
+    autoForget: boolean
+  ) {
     if (!task) return;
-    const res = (await chrome.runtime.sendMessage({
-      type: "DOWNLOAD_EXPORT",
-      taskId: task.id,
-      format,
-      filename,
-    } satisfies ExtensionMessage)) as { ok: boolean; error?: string };
+    const recordCount = task.records.length;
 
-    if (!res?.ok) {
-      throw new Error(res?.error || "Download failed.");
+    // Fetch raw binary bytes directly in the Side Panel and download via Blob URL
+    // (avoids base64 memory limits on 1,000-10,000+ row multi-MB Excel workbooks).
+    const result = await api.fetchExportBytes(task.id, format, filename, autoForget);
+    const blob = new Blob([result.bytes], { type: result.contentType });
+    const blobUrl = URL.createObjectURL(blob);
+
+    try {
+      await chrome.downloads.download({
+        url: blobUrl,
+        filename: result.filename,
+        saveAs: false,
+        conflictAction: "uniquify",
+      });
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+    }
+
+    if (autoForget) {
+      await chrome.runtime
+        .sendMessage({
+          type: "STOP_RESEARCH_LOOP",
+          taskId: task.id,
+        } satisfies ExtensionMessage)
+        .catch(() => undefined);
+      setTask(null);
+      setObjective("");
+      setError(null);
+      setForgetNotice(
+        `Downloaded ${result.filename} (${recordCount.toLocaleString()} rows) and wiped all prompt & session data from memory.`
+      );
     }
   }
 
@@ -451,6 +480,12 @@ export function App() {
       <main className="flex-1 overflow-y-auto">
         {!task ? (
           <form onSubmit={handleCreatePlan} className="p-3 space-y-3">
+            {forgetNotice && (
+              <div className="bg-[#264E36]/10 border border-[#264E36]/35 px-3 py-2 text-xs text-[#1E3E2B]">
+                {forgetNotice}
+              </div>
+            )}
+
             <div className="ext-card p-3 space-y-2.5">
               <label className="block font-folio text-sm font-bold text-[#1F2421]">
                 What should Dataloom find on this website?

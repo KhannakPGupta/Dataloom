@@ -2,9 +2,15 @@ import { useState } from "react";
 import { Download, FileSpreadsheet, Trash2, Check, Edit3 } from "lucide-react";
 import type { ExportFormat, TaskSessionState } from "../../shared/types";
 
+const MAX_PREVIEW_ROWS = 100;
+
 interface ResultsExportViewProps {
   task: TaskSessionState;
-  onDownload: (format: ExportFormat, filename: string) => Promise<void>;
+  onDownload: (
+    format: ExportFormat,
+    filename: string,
+    autoForget: boolean
+  ) => Promise<void>;
   onUpdateCell: (
     recordId: string,
     colKey: string,
@@ -25,6 +31,7 @@ export function ResultsExportView({
     .replace(/\s+/g, "_");
 
   const [filename, setFilename] = useState(defaultName || "Dataloom_Research");
+  const [autoForget, setAutoForget] = useState(true);
   const [exporting, setExporting] = useState<ExportFormat | null>(null);
   const [downloadStatus, setDownloadStatus] = useState<string | null>(null);
   const [editingCell, setEditingCell] = useState<{
@@ -37,10 +44,12 @@ export function ResultsExportView({
     setExporting(fmt);
     setDownloadStatus(null);
     try {
-      await onDownload(fmt, filename);
-      setDownloadStatus(
-        `Downloaded ${filename}.${fmt} directly to your computer. Zero data is stored online.`
-      );
+      await onDownload(fmt, filename, autoForget);
+      if (!autoForget) {
+        setDownloadStatus(
+          `Downloaded ${filename}.${fmt} directly to your computer. Zero data is stored online.`
+        );
+      }
     } catch (err) {
       setDownloadStatus(err instanceof Error ? err.message : "Export failed.");
     } finally {
@@ -55,6 +64,8 @@ export function ResultsExportView({
   }
 
   const visibleCols = task.schema_def.columns.slice(0, 6);
+  const previewRecords = task.records.slice(0, MAX_PREVIEW_ROWS);
+  const isTruncatedPreview = task.records.length > MAX_PREVIEW_ROWS;
 
   return (
     <div className="space-y-3">
@@ -62,7 +73,7 @@ export function ResultsExportView({
         <div className="flex items-center gap-1.5 border-b border-[#E3DCCB] pb-1.5">
           <FileSpreadsheet className="w-4 h-4 text-[#264E36]" />
           <h3 className="font-mono-atlas text-[11px] font-bold text-[#1F2421] uppercase tracking-wider">
-            Download Spreadsheet ({task.records.length} records)
+            Download Spreadsheet ({task.records.length.toLocaleString()} records)
           </h3>
         </div>
 
@@ -79,9 +90,17 @@ export function ResultsExportView({
           />
         </div>
 
-        <p className="text-[11px] text-[#6E685C]">
-          Zero-storage mode: downloads directly to your computer and is cleared when you start a new task.
-        </p>
+        <label className="flex items-start gap-2 text-[11px] text-[#3B3F39] cursor-pointer">
+          <input
+            type="checkbox"
+            checked={autoForget}
+            onChange={(e) => setAutoForget(e.target.checked)}
+            className="mt-0.5 accent-[#264E36]"
+          />
+          <span>
+            Auto-forget prompt &amp; extracted data immediately after download (zero storage)
+          </span>
+        </label>
 
         <div className="grid grid-cols-2 gap-1.5 font-mono-atlas">
           <button
@@ -118,16 +137,25 @@ export function ResultsExportView({
         )}
       </div>
 
-      {/* Live Records Preview & Inline Edit */}
+      {/* Live Records Preview & Inline Edit (capped at 100 rows in UI for 10,000-row smoothness) */}
       <div className="ext-card p-3 space-y-2">
         <div className="flex items-center justify-between">
           <h3 className="font-mono-atlas text-[11px] font-bold text-[#1F2421] uppercase tracking-wider">
             Collected Records
           </h3>
           <span className="font-mono-atlas text-[10px] text-[#6E685C]">
-            Click cell to edit
+            {isTruncatedPreview
+              ? `First ${MAX_PREVIEW_ROWS} of ${task.records.length.toLocaleString()}`
+              : "Click cell to edit"}
           </span>
         </div>
+
+        {isTruncatedPreview && (
+          <div className="bg-[#FAF6EC] border border-[#D4CBB7] px-2 py-1 font-mono-atlas text-[10px] text-[#4A4E47]">
+            Preview shows the first {MAX_PREVIEW_ROWS} rows to keep Chrome fast. All{" "}
+            <strong>{task.records.length.toLocaleString()}</strong> rows are included in your Excel file.
+          </div>
+        )}
 
         {task.records.length === 0 ? (
           <p className="text-xs text-[#6E685C] py-4 text-center">
@@ -150,7 +178,7 @@ export function ResultsExportView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E3DCCB]">
-                {task.records.map((rec) => (
+                {previewRecords.map((rec) => (
                   <tr key={rec.id} className="hover:bg-[#F6F1E6]">
                     {visibleCols.map((col) => {
                       const val = rec.data[col.key];

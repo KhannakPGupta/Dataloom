@@ -200,13 +200,6 @@ export type ExtensionMessage =
   | { type: "RESUME_RESEARCH_LOOP"; taskId: string; nextAction: NextAction }
   | { type: "PAUSE_RESEARCH_LOOP"; taskId: string }
   | { type: "STOP_RESEARCH_LOOP"; taskId: string }
-  | {
-      type: "DOWNLOAD_EXPORT";
-      taskId: string;
-      format: ExportFormat;
-      filename: string;
-      autoForget?: boolean;
-    }
   | { type: "CONTENT_CAPTURE_SNAPSHOT" }
   | { type: "CONTENT_FAST_FETCH"; url: string }
   | { type: "CONTENT_FAST_FETCH_BATCH"; urls: string[] }

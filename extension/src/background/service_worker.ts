@@ -104,16 +104,6 @@ function broadcastMessage(msg: ExtensionMessage): void {
   });
 }
 
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-  }
-  return btoa(binary);
-}
-
 async function runResearchLoop(
   taskId: string,
   tabId: number,
@@ -399,29 +389,6 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
           activeLoops.delete(message.taskId);
         }
         sendResponse({ ok: true });
-        return;
-      }
-
-      if (message.type === "DOWNLOAD_EXPORT") {
-        const result = await api.fetchExportBytes(
-          message.taskId,
-          message.format,
-          message.filename,
-          Boolean(message.autoForget)
-        );
-        const base64 = arrayBufferToBase64(result.bytes);
-        const dataUrl = `data:${result.contentType};base64,${base64}`;
-        const downloadId = await chrome.downloads.download({
-          url: dataUrl,
-          filename: result.filename,
-          saveAs: false,
-          conflictAction: "uniquify",
-        });
-        sendResponse({
-          ok: true,
-          downloadId,
-          filename: result.filename,
-        });
         return;
       }
     } catch (err) {
