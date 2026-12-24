@@ -318,7 +318,7 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
           message.taskId,
           message.format,
           message.filename,
-          message.saveToAccount
+          Boolean(message.autoForget)
         );
         const base64 = arrayBufferToBase64(result.bytes);
         const dataUrl = `data:${result.contentType};base64,${base64}`;
@@ -332,7 +332,6 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
           ok: true,
           downloadId,
           filename: result.filename,
-          workbookId: result.workbookId,
         });
         return;
       }

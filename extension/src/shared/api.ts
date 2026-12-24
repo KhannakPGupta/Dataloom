@@ -1,80 +1,78 @@
-/** Typed HTTP client communicating securely with the Dataloom FastAPI backend. */
+/** Typed HTTP client communicating with the stateless Dataloom FastAPI backend. */
 
 import type {
-  AuthTokenResponse,
   DatasetSchema,
   ExportFormat,
   ExtractedRecord,
   HealthResponse,
   PageSnapshot,
-  SavedWorkbookMeta,
   StepResearchResponse,
   TaskLimits,
   TaskSessionState,
-  UserProfile,
 } from "./types";
 
 export const DEFAULT_API_BASE_URL = "http://127.0.0.1:8000";
 
 const STORAGE_KEYS = {
   apiBaseUrl: "dataloom_api_base_url",
-  accessToken: "dataloom_access_token",
-  user: "dataloom_user",
+  userGeminiKey: "dataloom_user_gemini_key",
 } as const;
 
-export interface StoredSession {
+export interface ExtensionSettings {
   apiBaseUrl: string;
-  accessToken: string | null;
-  user: UserProfile | null;
+  userGeminiKey: string;
 }
 
-export async function getStoredSession(): Promise<StoredSession> {
+export async function getExtensionSettings(): Promise<ExtensionSettings> {
   const result = await chrome.storage.local.get([
     STORAGE_KEYS.apiBaseUrl,
-    STORAGE_KEYS.accessToken,
-    STORAGE_KEYS.user,
+    STORAGE_KEYS.userGeminiKey,
   ]);
   return {
     apiBaseUrl:
       (result[STORAGE_KEYS.apiBaseUrl] as string | undefined)?.replace(/\/+$/, "") ||
       DEFAULT_API_BASE_URL,
-    accessToken: (result[STORAGE_KEYS.accessToken] as string | undefined) || null,
-    user: (result[STORAGE_KEYS.user] as UserProfile | undefined) || null,
+    userGeminiKey:
+      ((result[STORAGE_KEYS.userGeminiKey] as string | undefined) || "").trim(),
   };
 }
 
-export async function saveApiBaseUrl(url: string): Promise<string> {
-  const normalized = url.trim().replace(/\/+$/, "") || DEFAULT_API_BASE_URL;
-  await chrome.storage.local.set({ [STORAGE_KEYS.apiBaseUrl]: normalized });
-  return normalized;
-}
-
-export async function saveAuthSession(auth: AuthTokenResponse): Promise<void> {
+export async function saveExtensionSettings(
+  patch: Partial<ExtensionSettings>
+): Promise<ExtensionSettings> {
+  const current = await getExtensionSettings();
+  const next: ExtensionSettings = {
+    apiBaseUrl:
+      patch.apiBaseUrl !== undefined
+        ? patch.apiBaseUrl.trim().replace(/\/+$/, "") || DEFAULT_API_BASE_URL
+        : current.apiBaseUrl,
+    userGeminiKey:
+      patch.userGeminiKey !== undefined
+        ? patch.userGeminiKey.trim()
+        : current.userGeminiKey,
+  };
   await chrome.storage.local.set({
-    [STORAGE_KEYS.accessToken]: auth.access_token,
-    [STORAGE_KEYS.user]: auth.user,
+    [STORAGE_KEYS.apiBaseUrl]: next.apiBaseUrl,
+    [STORAGE_KEYS.userGeminiKey]: next.userGeminiKey,
   });
-}
-
-export async function clearAuthSession(): Promise<void> {
-  await chrome.storage.local.remove([STORAGE_KEYS.accessToken, STORAGE_KEYS.user]);
+  return next;
 }
 
 async function apiFetch<T>(
   path: string,
   options: RequestInit = {},
-  requireAuth = true
+  includeCustomKey = false
 ): Promise<T> {
-  const session = await getStoredSession();
+  const settings = await getExtensionSettings();
   const headers = new Headers(options.headers || {});
   if (!headers.has("Content-Type") && options.body) {
     headers.set("Content-Type", "application/json");
   }
-  if (requireAuth && session.accessToken) {
-    headers.set("Authorization", `Bearer ${session.accessToken}`);
+  if (includeCustomKey && settings.userGeminiKey) {
+    headers.set("X-User-Gemini-Key", settings.userGeminiKey);
   }
 
-  const response = await fetch(`${session.apiBaseUrl}${path}`, {
+  const response = await fetch(`${settings.apiBaseUrl}${path}`, {
     ...options,
     headers,
   });
@@ -97,49 +95,20 @@ async function apiFetch<T>(
 }
 
 export const api = {
-  health: () => apiFetch<HealthResponse>("/health", { method: "GET" }, false),
+  health: () => apiFetch<HealthResponse>("/health", { method: "GET" }),
 
-  signup: (email: string, password: string, displayName?: string) =>
-    apiFetch<AuthTokenResponse>(
-      "/api/v1/auth/signup",
+  planResearch: (objective: string, initialPage: PageSnapshot) =>
+    apiFetch<TaskSessionState>(
+      "/api/v1/research/plan",
       {
         method: "POST",
         body: JSON.stringify({
-          email,
-          password,
-          display_name: displayName?.trim() || undefined,
+          objective,
+          initial_page: initialPage,
         }),
       },
-      false
+      true
     ),
-
-  login: (email: string, password: string) =>
-    apiFetch<AuthTokenResponse>(
-      "/api/v1/auth/login",
-      {
-        method: "POST",
-        body: JSON.stringify({ email, password }),
-      },
-      false
-    ),
-
-  me: () => apiFetch<{ user_id: string; email: string; profile: UserProfile }>("/api/v1/me"),
-
-  listWorkbooks: () => apiFetch<SavedWorkbookMeta[]>("/api/v1/workbooks"),
-
-  planResearch: (
-    objective: string,
-    initialPage: PageSnapshot,
-    continueWorkbookId?: string | null
-  ) =>
-    apiFetch<TaskSessionState>("/api/v1/research/plan", {
-      method: "POST",
-      body: JSON.stringify({
-        objective,
-        initial_page: initialPage,
-        continue_workbook_id: continueWorkbookId || null,
-      }),
-    }),
 
   updateConfig: (taskId: string, schemaDef: DatasetSchema, limits?: TaskLimits) =>
     apiFetch<TaskSessionState>(`/api/v1/research/${taskId}/config`, {
@@ -181,6 +150,9 @@ export const api = {
 
   getTask: (taskId: string) => apiFetch<TaskSessionState>(`/api/v1/research/${taskId}`),
 
+  clearTask: (taskId: string) =>
+    apiFetch<void>(`/api/v1/research/${taskId}`, { method: "DELETE" }),
+
   updateRecord: (taskId: string, recordId: string, data: Record<string, unknown>) =>
     apiFetch<ExtractedRecord>(`/api/v1/research/${taskId}/records/${recordId}`, {
       method: "PATCH",
@@ -196,24 +168,19 @@ export const api = {
     taskId: string,
     format: ExportFormat,
     filename: string,
-    saveToAccount: boolean
-  ): Promise<{ bytes: ArrayBuffer; contentType: string; filename: string; workbookId: string | null }> {
-    const session = await getStoredSession();
+    autoForget = false
+  ): Promise<{ bytes: ArrayBuffer; contentType: string; filename: string }> {
+    const settings = await getExtensionSettings();
     const params = new URLSearchParams({
       format,
-      save_to_account: String(saveToAccount),
+      auto_forget: String(autoForget),
     });
     if (filename.trim()) {
       params.set("filename", filename.trim());
     }
 
     const response = await fetch(
-      `${session.apiBaseUrl}/api/v1/research/${taskId}/export?${params.toString()}`,
-      {
-        headers: session.accessToken
-          ? { Authorization: `Bearer ${session.accessToken}` }
-          : undefined,
-      }
+      `${settings.apiBaseUrl}/api/v1/research/${taskId}/export?${params.toString()}`
     );
 
     if (!response.ok) {
@@ -223,15 +190,12 @@ export const api = {
     const disp = response.headers.get("Content-Disposition") || "";
     const match = disp.match(/filename="([^"]+)"/i);
     const resolvedFilename = match?.[1] || filename || `Dataloom_Export.${format}`;
-    const workbookId = response.headers.get("X-Dataloom-Workbook-Id");
 
     return {
       bytes: await response.arrayBuffer(),
       contentType:
         response.headers.get("Content-Type") || "application/octet-stream",
       filename: resolvedFilename,
-      workbookId,
     };
   },
 };
-

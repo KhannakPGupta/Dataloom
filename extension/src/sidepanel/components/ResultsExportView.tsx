@@ -4,11 +4,7 @@ import type { ExportFormat, TaskSessionState } from "../../shared/types";
 
 interface ResultsExportViewProps {
   task: TaskSessionState;
-  onDownload: (
-    format: ExportFormat,
-    filename: string,
-    saveToAccount: boolean
-  ) => Promise<void>;
+  onDownload: (format: ExportFormat, filename: string) => Promise<void>;
   onUpdateCell: (
     recordId: string,
     colKey: string,
@@ -29,7 +25,6 @@ export function ResultsExportView({
     .replace(/\s+/g, "_");
 
   const [filename, setFilename] = useState(defaultName || "Dataloom_Research");
-  const [saveToAccount, setSaveToAccount] = useState(Boolean(task.continue_workbook_id));
   const [exporting, setExporting] = useState<ExportFormat | null>(null);
   const [downloadStatus, setDownloadStatus] = useState<string | null>(null);
   const [editingCell, setEditingCell] = useState<{
@@ -42,11 +37,9 @@ export function ResultsExportView({
     setExporting(fmt);
     setDownloadStatus(null);
     try {
-      await onDownload(fmt, filename, saveToAccount);
+      await onDownload(fmt, filename);
       setDownloadStatus(
-        `Downloaded ${filename}.${fmt} to your computer${
-          saveToAccount ? " and saved to your Dataloom account" : ""
-        }.`
+        `Downloaded ${filename}.${fmt} directly to your computer. Zero data is stored online.`
       );
     } catch (err) {
       setDownloadStatus(err instanceof Error ? err.message : "Export failed.");
@@ -86,19 +79,9 @@ export function ResultsExportView({
           />
         </div>
 
-        <label className="flex items-start gap-2 text-[11px] text-[#3B3F39] cursor-pointer">
-          <input
-            type="checkbox"
-            checked={saveToAccount}
-            onChange={(e) => setSaveToAccount(e.target.checked)}
-            className="mt-0.5 accent-[#264E36]"
-          />
-          <span>
-            {task.continue_workbook_id
-              ? "Update this saved Excel workbook in my account"
-              : "Also save Excel workbook to my account (continue later)"}
-          </span>
-        </label>
+        <p className="text-[11px] text-[#6E685C]">
+          Zero-storage mode: downloads directly to your computer and is cleared when you start a new task.
+        </p>
 
         <div className="grid grid-cols-2 gap-1.5 font-mono-atlas">
           <button

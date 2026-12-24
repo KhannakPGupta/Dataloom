@@ -1,17 +1,19 @@
 import { useEffect, useState } from "react";
 import {
   Globe,
-  LogOut,
   RefreshCw,
   Compass,
-  BookOpen,
   PlusCircle,
+  Settings,
+  X,
+  KeyRound,
+  Check,
 } from "lucide-react";
 import {
   api,
-  clearAuthSession,
   DEFAULT_API_BASE_URL,
-  getStoredSession,
+  getExtensionSettings,
+  saveExtensionSettings,
 } from "../shared/api";
 import type {
   ActiveTabInfo,
@@ -20,11 +22,8 @@ import type {
   ExtensionMessage,
   HealthResponse,
   PageSnapshot,
-  SavedWorkbookMeta,
   TaskSessionState,
-  UserProfile,
 } from "../shared/types";
-import { AuthView } from "./components/AuthView";
 import { PlanPreview } from "./components/PlanPreview";
 import { ProgressView } from "./components/ProgressView";
 import { ResultsExportView } from "./components/ResultsExportView";
@@ -36,14 +35,15 @@ const EXAMPLE_PROMPTS = [
 ];
 
 export function App() {
-  const [user, setUser] = useState<UserProfile | null>(null);
   const [apiUrl, setApiUrl] = useState(DEFAULT_API_BASE_URL);
+  const [userGeminiKey, setUserGeminiKey] = useState("");
+  const [showSettings, setShowSettings] = useState(false);
+  const [settingsSaved, setSettingsSaved] = useState(false);
+
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTabInfo | null>(null);
-  const [workbooks, setWorkbooks] = useState<SavedWorkbookMeta[]>([]);
 
   const [objective, setObjective] = useState("");
-  const [continueWorkbookId, setContinueWorkbookId] = useState<string>("");
   const [task, setTask] = useState<TaskSessionState | null>(null);
 
   const [busy, setBusy] = useState(false);
@@ -69,38 +69,18 @@ export function App() {
     }
   }
 
-  async function loadUserWorkspace() {
-    try {
-      const [h, wbs] = await Promise.all([
-        api.health().catch(() => null),
-        api.listWorkbooks().catch(() => []),
-      ]);
-      setHealth(h);
-      setWorkbooks(wbs);
-    } catch {
-      // handled per action
-    }
+  async function refreshHealth() {
+    const h = await api.health().catch(() => null);
+    setHealth(h);
   }
 
   useEffect(() => {
     (async () => {
       try {
-        const stored = await getStoredSession();
+        const stored = await getExtensionSettings();
         setApiUrl(stored.apiBaseUrl);
-        await refreshActiveTab();
-        const h = await api.health().catch(() => null);
-        setHealth(h);
-
-        if (stored.accessToken) {
-          try {
-            const me = await api.me();
-            setUser(me.profile);
-            const wbs = await api.listWorkbooks().catch(() => []);
-            setWorkbooks(wbs);
-          } catch {
-            await clearAuthSession();
-          }
-        }
+        setUserGeminiKey(stored.userGeminiKey);
+        await Promise.all([refreshActiveTab(), refreshHealth()]);
       } finally {
         setBooting(false);
       }
@@ -131,16 +111,20 @@ export function App() {
     };
   }, []);
 
-  async function handleLogout() {
-    if (task) {
-      await chrome.runtime.sendMessage({
-        type: "STOP_RESEARCH_LOOP",
-        taskId: task.id,
-      } satisfies ExtensionMessage);
-    }
-    await clearAuthSession();
-    setUser(null);
-    setTask(null);
+  async function handleSaveSettings(e: React.FormEvent) {
+    e.preventDefault();
+    const updated = await saveExtensionSettings({
+      apiBaseUrl: apiUrl,
+      userGeminiKey,
+    });
+    setApiUrl(updated.apiBaseUrl);
+    setUserGeminiKey(updated.userGeminiKey);
+    setSettingsSaved(true);
+    await refreshHealth();
+    setTimeout(() => {
+      setSettingsSaved(false);
+      setShowSettings(false);
+    }, 600);
   }
 
   async function handleCreatePlan(e: React.FormEvent) {
@@ -150,7 +134,6 @@ export function App() {
     setError(null);
 
     try {
-      // Refresh active tab and request host access ONLY for this specific website's origin
       const tabRes = (await chrome.runtime.sendMessage({
         type: "GET_ACTIVE_TAB_INFO",
       } satisfies ExtensionMessage)) as {
@@ -189,11 +172,7 @@ export function App() {
       }
       if (capRes.tab) setActiveTab(capRes.tab);
 
-      const planned = await api.planResearch(
-        objective.trim(),
-        capRes.snapshot,
-        continueWorkbookId || null
-      );
+      const planned = await api.planResearch(objective.trim(), capRes.snapshot);
       setTask(planned);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create research plan.");
@@ -285,26 +264,17 @@ export function App() {
     }
   }
 
-  async function handleDownload(
-    format: ExportFormat,
-    filename: string,
-    saveToAccount: boolean
-  ) {
+  async function handleDownload(format: ExportFormat, filename: string) {
     if (!task) return;
     const res = (await chrome.runtime.sendMessage({
       type: "DOWNLOAD_EXPORT",
       taskId: task.id,
       format,
       filename,
-      saveToAccount,
     } satisfies ExtensionMessage)) as { ok: boolean; error?: string };
 
     if (!res?.ok) {
       throw new Error(res?.error || "Download failed.");
-    }
-    if (saveToAccount) {
-      const wbs = await api.listWorkbooks().catch(() => workbooks);
-      setWorkbooks(wbs);
     }
   }
 
@@ -322,6 +292,15 @@ export function App() {
     setTask(latest);
   }
 
+  async function handleForgetAndReset() {
+    if (task) {
+      await api.clearTask(task.id).catch(() => undefined);
+    }
+    setTask(null);
+    setObjective("");
+    setError(null);
+  }
+
   if (booting) {
     return (
       <div className="min-h-screen flex items-center justify-center font-folio italic text-xs text-[#6E685C]">
@@ -329,6 +308,22 @@ export function App() {
       </div>
     );
   }
+
+  const aiBadgeText = userGeminiKey
+    ? "OWN KEY"
+    : health
+    ? health.mock_mode
+      ? "MOCK MODE"
+      : "GEMINI LIVE"
+    : "OFFLINE";
+
+  const aiBadgeTone = userGeminiKey
+    ? "bg-[#264E36]/12 text-[#264E36] border-[#264E36]/35"
+    : !health
+    ? "bg-[#9E3329]/10 text-[#9E3329] border-[#9E3329]/35"
+    : health.mock_mode
+    ? "bg-[#B56E2B]/12 text-[#8E521C] border-[#B56E2B]/35"
+    : "bg-[#264E36]/12 text-[#264E36] border-[#264E36]/35";
 
   return (
     <div className="min-h-screen bg-[#F6F1E6] flex flex-col">
@@ -339,34 +334,100 @@ export function App() {
             Dataloom
           </div>
           <div className="font-mono-atlas text-[10px] text-[#6E685C] mt-0.5">
-            Autonomous Research Agent
+            Zero-Storage Research Agent
           </div>
         </div>
 
         <div className="flex items-center gap-1.5">
-          {health && (
-            <span
-              className={`font-mono-atlas text-[10px] font-semibold px-2 py-0.5 border ${
-                health.mock_mode
-                  ? "bg-[#B56E2B]/12 text-[#8E521C] border-[#B56E2B]/35"
-                  : "bg-[#264E36]/12 text-[#264E36] border-[#264E36]/35"
-              }`}
-            >
-              {health.mock_mode ? "MOCK MODE" : "GEMINI LIVE"}
-            </span>
-          )}
-          {user && (
-            <button
-              type="button"
-              onClick={handleLogout}
-              title={`Sign out (${user.email})`}
-              className="p-1 text-[#6E685C] hover:text-[#9E3329]"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-            </button>
-          )}
+          <span
+            className={`font-mono-atlas text-[10px] font-semibold px-2 py-0.5 border ${aiBadgeTone}`}
+          >
+            {aiBadgeText}
+          </span>
+          <button
+            type="button"
+            onClick={() => setShowSettings((prev) => !prev)}
+            title="Settings (Backend URL & Optional Gemini Key)"
+            className="p-1 text-[#6E685C] hover:text-[#1F2421]"
+          >
+            {showSettings ? (
+              <X className="w-4 h-4" />
+            ) : (
+              <Settings className="w-4 h-4" />
+            )}
+          </button>
         </div>
       </header>
+
+      {/* Optional Settings Drawer (Backend URL + Optional BYOK Gemini Key) */}
+      {showSettings && (
+        <form
+          onSubmit={handleSaveSettings}
+          className="bg-[#FFFDF8] border-b border-[#1F2421] px-3.5 py-3 space-y-2.5"
+        >
+          <div className="flex items-center justify-between">
+            <span className="font-mono-atlas text-[11px] font-bold uppercase text-[#1F2421]">
+              Extension Settings
+            </span>
+            <span className="font-mono-atlas text-[10px] text-[#6E685C]">
+              Stored locally only
+            </span>
+          </div>
+
+          <div>
+            <label className="block font-mono-atlas text-[10px] uppercase text-[#6E685C] mb-1">
+              Backend URL
+            </label>
+            <input
+              type="url"
+              required
+              value={apiUrl}
+              onChange={(e) => setApiUrl(e.target.value)}
+              placeholder={DEFAULT_API_BASE_URL}
+              className="ext-input w-full px-2.5 py-1.5 text-xs font-mono-atlas"
+            />
+          </div>
+
+          <div>
+            <label className="flex items-center gap-1 font-mono-atlas text-[10px] uppercase text-[#6E685C] mb-1">
+              <KeyRound className="w-3 h-3 text-[#264E36]" />
+              Optional: Your Own Gemini API Key
+            </label>
+            <input
+              type="password"
+              value={userGeminiKey}
+              onChange={(e) => setUserGeminiKey(e.target.value)}
+              placeholder="Leave blank to use shared free quota"
+              className="ext-input w-full px-2.5 py-1.5 text-xs font-mono-atlas"
+            />
+            <p className="text-[10px] text-[#6E685C] mt-1">
+              Not required. Paste a free key from{" "}
+              <a
+                href="https://aistudio.google.com/apikey"
+                target="_blank"
+                rel="noreferrer"
+                className="underline text-[#264E36]"
+              >
+                aistudio.google.com
+              </a>{" "}
+              only if shared quota is busy.
+            </p>
+          </div>
+
+          <button
+            type="submit"
+            className="ext-btn w-full inline-flex items-center justify-center gap-1.5 font-mono-atlas text-[11px] font-semibold uppercase py-1.5"
+          >
+            {settingsSaved ? (
+              <>
+                <Check className="w-3.5 h-3.5" /> Saved
+              </>
+            ) : (
+              "Save Settings"
+            )}
+          </button>
+        </form>
+      )}
 
       {/* Active Website Strip */}
       <div className="bg-[#FAF6EC] border-b border-[#C8BFA8] px-3.5 py-1.5 flex items-center justify-between font-mono-atlas text-[11px]">
@@ -386,17 +447,9 @@ export function App() {
         </button>
       </div>
 
-      {/* Main Content */}
+      {/* Main Content (Zero Login Gate — Opens Straight to Research Prompt) */}
       <main className="flex-1 overflow-y-auto">
-        {!user ? (
-          <AuthView
-            initialApiUrl={apiUrl}
-            onAuthenticated={(profile) => {
-              setUser(profile);
-              void loadUserWorkspace();
-            }}
-          />
-        ) : !task ? (
+        {!task ? (
           <form onSubmit={handleCreatePlan} className="p-3 space-y-3">
             <div className="ext-card p-3 space-y-2.5">
               <label className="block font-folio text-sm font-bold text-[#1F2421]">
@@ -432,27 +485,6 @@ export function App() {
               </div>
             </div>
 
-            {workbooks.length > 0 && (
-              <div className="ext-card p-3 space-y-1.5">
-                <label className="flex items-center gap-1.5 font-mono-atlas text-[11px] font-bold uppercase text-[#1F2421]">
-                  <BookOpen className="w-3.5 h-3.5 text-[#264E36]" />
-                  Continue in Saved Workbook
-                </label>
-                <select
-                  value={continueWorkbookId}
-                  onChange={(e) => setContinueWorkbookId(e.target.value)}
-                  className="ext-input w-full px-2.5 py-1.5 text-xs font-mono-atlas"
-                >
-                  <option value="">Start a new Excel workbook</option>
-                  {workbooks.map((wb) => (
-                    <option key={wb.id} value={wb.id}>
-                      {wb.filename} ({wb.record_count} rows)
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
             {error && (
               <div className="border border-[#9E3329]/40 bg-[#9E3329]/8 px-3 py-2 text-xs text-[#9E3329]">
                 {error}
@@ -473,7 +505,9 @@ export function App() {
             task={task}
             busy={busy}
             onApproveAndStart={handleApproveAndStart}
-            onBack={() => setTask(null)}
+            onBack={() => {
+              void handleForgetAndReset();
+            }}
           />
         ) : (
           <div className="p-3 space-y-3">
@@ -497,13 +531,11 @@ export function App() {
               <button
                 type="button"
                 onClick={() => {
-                  setTask(null);
-                  setError(null);
-                  void loadUserWorkspace();
+                  void handleForgetAndReset();
                 }}
                 className="w-full inline-flex items-center justify-center gap-1.5 border border-[#1F2421] bg-[#FFFDF8] hover:bg-[#EFE8D8] text-[#1F2421] font-mono-atlas text-xs font-semibold uppercase py-2"
               >
-                <PlusCircle className="w-3.5 h-3.5" /> Start New Research Task
+                <PlusCircle className="w-3.5 h-3.5" /> Forget Data & Start New Task
               </button>
             )}
           </div>

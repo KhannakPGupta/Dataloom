@@ -1,4 +1,4 @@
-/** Shared TypeScript contracts matching the Dataloom FastAPI backend. */
+/** Shared TypeScript contracts matching the stateless Dataloom FastAPI backend. */
 
 export type ColumnType =
   | "text"
@@ -40,35 +40,6 @@ export interface HealthResponse {
   mock_mode: boolean;
   auth_mode: string;
   storage_mode: string;
-}
-
-export interface UserProfile {
-  id: string;
-  email: string;
-  display_name: string;
-  retention_days: number;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface AuthTokenResponse {
-  access_token: string;
-  token_type: string;
-  user: UserProfile;
-}
-
-export interface SavedWorkbookMeta {
-  id: string;
-  user_id: string;
-  name: string;
-  filename: string;
-  objective: string;
-  domains: string[];
-  primary_sheet: string;
-  record_count: number;
-  file_size_bytes: number;
-  created_at: string;
-  updated_at: string;
 }
 
 export interface ColumnSchema {
@@ -180,7 +151,6 @@ export interface AIDisclosure {
 
 export interface TaskSessionState {
   id: string;
-  user_id: string;
   objective: string;
   domain: string;
   start_url: string;
@@ -194,7 +164,6 @@ export interface TaskSessionState {
   records: ExtractedRecord[];
   errors: string[];
   notice?: string | null;
-  continue_workbook_id?: string | null;
   created_at: string;
   started_at?: string | null;
   completed_at?: string | null;
@@ -225,11 +194,10 @@ export type ExtensionMessage =
       taskId: string;
       format: ExportFormat;
       filename: string;
-      saveToAccount: boolean;
+      autoForget?: boolean;
     }
   | { type: "CONTENT_CAPTURE_SNAPSHOT" }
   | { type: "CONTENT_FAST_FETCH"; url: string }
   | { type: "CONTENT_EXECUTE_ACTION"; action: NextAction }
   | { type: "TASK_STATE_UPDATED"; task: TaskSessionState; lastAction?: NextAction }
   | { type: "LOOP_ERROR"; message: string };
-
