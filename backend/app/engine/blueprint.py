@@ -77,6 +77,27 @@ def _is_likely_detail_page(
     )
 
 
+_COMPAT_CLAUSE_RE = re.compile(
+    r"\b(?:fits|compatible with|designed for|replacement for)\b.*$",
+    re.IGNORECASE,
+)
+
+
+def _strip_compatibility_clause(text: str) -> str:
+    """Strip trailing 'fits ...' / 'compatible with ...' phrases when a real product name precedes them.
+
+    Prevents accessories like '1/2\" Quick Coupler fits Hydraulic Hose and Couplings' from
+    falsely matching 'hydraulic hose', while keeping 'Hydraulic Hose 96\" ... fits ...' intact.
+    """
+    m = _COMPAT_CLAUSE_RE.search(text)
+    if not m:
+        return text
+    prefix = text[: m.start()].strip(" -,;:|")
+    if len(prefix.split()) >= 2:
+        return prefix
+    return text
+
+
 def _normalize_keywords(raw_keywords: list[str]) -> list[str]:
     """Split multi-word phrases (e.g. 'hydraulic hose') into clean tokens so reordered titles match."""
     stop = {"the", "and", "for", "with", "all", "from", "this", "that", "on", "of", "in", "to"}
@@ -133,11 +154,16 @@ def evaluate_listing_with_blueprint(
             )
             continue
 
-        haystack = f"{link.text} {link.snippet} {link.href}"
+        clean_title = _strip_compatibility_clause(link.text.strip())
+        # Score primarily on the product's own title + URL so card boilerplate ('fits ...')
+        # does not pull in unrelated accessories; include snippet only when title is tiny.
+        if len(clean_title) >= 12:
+            haystack = f"{clean_title} {link.href}"
+        else:
+            haystack = f"{clean_title} {_strip_compatibility_clause(link.snippet)} {link.href}"
         score, matched = _keyword_match_score(haystack, keywords)
-        url_boost = 1 if _url_matches_any(link.href, blueprint.detail_url_substrings) else 0
 
-        if score >= min_matches or (score >= 1 and url_boost == 1 and len(keywords) <= 2):
+        if score >= min_matches:
             if link.href not in relevant_urls:
                 relevant_urls.append(link.href)
             preview_fields: dict[str, Any] = {}
@@ -337,12 +363,20 @@ def extract_record_with_blueprint(
     primary_body = _strip_sidebar_recommendations(snapshot.main_text)
     primary_text = f"{snapshot.title}\n{primary_body}"
 
-    # Verify relevance against learned keywords (ignoring sidebars).
-    # If the URL was already relevance-verified on the listing page, require only >= 1 match.
+    # Verify relevance against learned keywords (ignoring sidebars and compatibility clauses).
     keywords = _normalize_keywords(blueprint.relevance_keywords)
     if keywords:
-        min_matches = 1 if pre_verified else max(1, min(len(keywords), 2 if len(keywords) >= 2 else 1))
-        score, matched = _keyword_match_score(primary_text, keywords)
+        min_matches = max(1, min(len(keywords), 2 if len(keywords) >= 2 else 1))
+        clean_title = _strip_compatibility_clause(snapshot.title)
+        title_score, title_matched = _keyword_match_score(clean_title, keywords)
+        body_score, body_matched = _keyword_match_score(
+            f"{clean_title}\n{primary_body}", keywords
+        )
+        # If the product's own title exists (>= 2 words) and does NOT match any keyword
+        # at all while only the body matches, be strict unless pre_verified (e.g. recipes where
+        # an ingredient like 'paneer' may only appear in the ingredients list).
+        score = max(title_score, body_score)
+        matched = title_matched if title_score >= body_score else body_matched
         if score < min_matches:
             return (
                 ExtractionResult(

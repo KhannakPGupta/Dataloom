@@ -198,7 +198,7 @@ class GeminiLLMClient(LLMClient):
                     if use_response_schema:
                         cfg = types.GenerateContentConfig(
                             system_instruction=system_instruction,
-                            temperature=0.1,
+                            temperature=0.0,
                             response_mime_type="application/json",
                             response_schema=response_model,
                         )
@@ -213,7 +213,7 @@ class GeminiLLMClient(LLMClient):
                                 "Return ONLY a valid JSON object strictly matching this JSON Schema:\n"
                                 f"{schema_json}"
                             ),
-                            temperature=0.1,
+                            temperature=0.0,
                             response_mime_type="application/json",
                         )
                         contents = json.dumps(user_payload, ensure_ascii=False)
@@ -307,6 +307,8 @@ class GeminiLLMClient(LLMClient):
             "collects immediately without forcing an unnecessary site search. "
             "Use strategy='site_search' when starting on a homepage with a search bar. "
             "Always include a primary name/title column and a 'source_url' column of type 'url'. "
+            "Set topic_keywords to ONLY the 1-3 core defining words of the target item itself "
+            "(not spec column names like 'price' or 'PSI', and not related accessories). "
             "Never invent domain assumptions not grounded in the user's objective."
         )
         payload = {
@@ -431,7 +433,11 @@ class GeminiLLMClient(LLMClient):
             "seen before ':' in `main_text`, set `from_title=true` if the primary name comes from "
             "the page title, set `multiline_section=true` if the field is a multi-line section "
             "(like Ingredients or Instructions), and optionally add a simple Python regex with "
-            "1 capturing group if helpful. Never invent fake rules."
+            "1 capturing group if helpful. "
+            "Set relevance_keywords to ONLY the 1-3 core defining words of the target item itself "
+            "(e.g. ['hydraulic', 'hose'] or ['paneer']), NOT related accessories, NOT spec labels "
+            "like 'PSI'/'NPT', and NOT broad modifiers like 'universal', 'part', or 'fits'. "
+            "Never invent fake rules."
         )
         structured_keys: list[str] = []
         for block in snapshot.structured_blocks[:120]:

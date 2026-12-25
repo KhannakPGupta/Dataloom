@@ -755,3 +755,65 @@ def test_orchestrator_recovers_pagination_when_llm_omits_it_and_uses_live_tab() 
     assert "p=2" in s3["next_action"]["target_url"]
 
 
+def test_blueprint_strict_accuracy_rejects_tubes_and_fits_couplers() -> None:
+    """Strict accuracy check: 'Used Self-Leveling Hydraulic Tube' and 'Quick Coupler fits
+    Hydraulic Hose and Couplings' must NOT sneak in when researching 'hydraulic hoses',
+    while genuine hydraulic hoses must be kept deterministically.
+    """
+    from app.engine.blueprint import evaluate_listing_with_blueprint
+    from app.models.research import InteractiveElement
+
+    bp = SiteExtractionBlueprint(
+        domain="partsasap.example",
+        detail_url_substrings=["/products/"],
+        relevance_keywords=["hydraulic", "hose"],
+    )
+    plan = ResearchPlan(
+        objective_summary="Find hydraulic hoses",
+        target_entity="hydraulic hoses",
+        topic_keywords=["hydraulic", "hose"],
+    )
+    snap = PageSnapshot(
+        url="https://partsasap.example/catalogsearch/result/?p=65&q=hydraulic+hose",
+        domain="partsasap.example",
+        title="Search Results Page 65",
+        page_hint="listing",
+        candidate_links=[
+            InteractiveElement(
+                handle="l1",
+                text='Hydraulic Hose 96" x 1/2" with 1/2" NPT Rigid Male Ends fits Hydraulic Hose and Couplings 407441R1',
+                href="https://partsasap.example/products/hydraulic-hose-96",
+                snippet="$38.99",
+                section="main",
+            ),
+            InteractiveElement(
+                handle="l2",
+                text="Used Self-Leveling Hydraulic Tube to Bucket Tip Link",
+                href="https://partsasap.example/products/used-hydraulic-tube-466194",
+                snippet="$49.00",
+                section="main",
+            ),
+            InteractiveElement(
+                handle="l3",
+                text='1/2" Male Quick Coupler fits Hydraulic Hose and Couplings',
+                href="https://partsasap.example/products/quick-coupler-12",
+                snippet="fits Hydraulic Hose and Couplings $14.99",
+                section="main",
+            ),
+            InteractiveElement(
+                handle="l4",
+                text="2500 PSI Hydraulic Tie Rod Cylinder",
+                href="https://partsasap.example/products/hydraulic-cylinder-2500",
+                snippet="$129.00",
+                section="main",
+            ),
+        ],
+    )
+
+    ev = evaluate_listing_with_blueprint(bp, plan, snap, visited_canonicals=set())
+    assert ev is not None
+    assert ev.relevant_urls == ["https://partsasap.example/products/hydraulic-hose-96"]
+    assert len(ev.skipped_links) == 3
+
+
+
