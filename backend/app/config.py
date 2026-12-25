@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     # AI provider settings (never returned in public API responses)
     llm_provider: Literal["mock", "gemini"] = "mock"
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
 
     # Stateless safety limits (in-memory only, zero persistent storage)
     rate_limit_plans_per_hour: int = 20

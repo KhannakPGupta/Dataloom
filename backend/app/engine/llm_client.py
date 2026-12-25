@@ -156,7 +156,7 @@ class GeminiLLMClient(LLMClient):
         self,
         *,
         api_key: str,
-        model: str = "gemini-2.5-flash",
+        model: str = "gemini-3.5-flash-lite",
         genai_client: Any | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
         max_retries: int = 4,
@@ -247,24 +247,50 @@ class GeminiLLMClient(LLMClient):
             assert last_exc is not None
             raise last_exc
 
-        try:
-            return _call_with_retry(use_response_schema=True)
-        except Exception as exc:
-            msg = str(exc).lower()
-            is_schema_reject = any(
-                tok in msg
-                for tok in (
-                    "400",
-                    "invalid_argument",
-                    "too many states",
-                    "response_schema",
-                    "unknown name",
-                    "schema",
-                )
+        def _extract_replacement_model(err_text: str) -> str | None:
+            """If Google retires a model and recommends a replacement in 404, adopt it."""
+            rec = re.search(
+                r"use\s+(?:models/)?(gemini-[a-z0-9._-]+)", err_text, flags=re.I
             )
-            if is_schema_reject:
-                # Fallback to JSON-mode prompt schema + strict Pydantic validation
-                return _call_with_retry(use_response_schema=False)
+            if rec:
+                candidate = rec.group(1).strip(".,'\" ")
+                if candidate and candidate != self._model:
+                    return candidate
+            if self._model != "gemini-3.5-flash-lite":
+                return "gemini-3.5-flash-lite"
+            return None
+
+        def _run_with_schema_fallback() -> Any:
+            try:
+                return _call_with_retry(use_response_schema=True)
+            except Exception as exc:
+                msg = str(exc).lower()
+                is_schema_reject = any(
+                    tok in msg
+                    for tok in (
+                        "400",
+                        "invalid_argument",
+                        "too many states",
+                        "response_schema",
+                        "unknown name",
+                        "schema",
+                    )
+                )
+                if is_schema_reject:
+                    # Fallback to JSON-mode prompt schema + strict Pydantic validation
+                    return _call_with_retry(use_response_schema=False)
+                raise
+
+        try:
+            return _run_with_schema_fallback()
+        except Exception as exc:
+            err_text = str(exc)
+            low = err_text.lower()
+            if "404" in low and ("not_found" in low or "model" in low or "no longer available" in low):
+                replacement = _extract_replacement_model(err_text)
+                if replacement:
+                    self._model = replacement
+                    return _run_with_schema_fallback()
             raise
 
     def plan_research(

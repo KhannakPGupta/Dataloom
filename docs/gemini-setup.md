@@ -10,7 +10,7 @@ Dataloom runs in **Dev Mock Mode** by default (`LLM_PROVIDER=mock`) so you can d
 2. Click **Create API key** (no billing account or credit card is needed for the Free Tier).
 3. Copy the generated key (starts with `AIza...`).
 
-> **Note:** Your consumer *Google AI Pro* subscription covers the Gemini web app and Workspace; developer API keys come from Google AI Studio, which includes a \$0 Free Tier for fast models like `gemini-2.5-flash`. Because Dataloom's Hybrid Blueprint engine only uses **~3–4 Gemini calls per entire multi-thousand-row website**, a single free key handles heavy usage easily.
+> **Note:** Your consumer *Google AI Pro* subscription covers the Gemini web app and Workspace; developer API keys come from Google AI Studio, which includes a \$0 Free Tier for fast models like `gemini-3.5-flash-lite`. Because Dataloom's Hybrid Blueprint engine only uses **~3–4 Gemini calls per entire multi-thousand-row website**, a single free key handles heavy usage easily.
 
 ---
 
@@ -22,7 +22,7 @@ Dataloom runs in **Dev Mock Mode** by default (`LLM_PROVIDER=mock`) so you can d
 ```env
 LLM_PROVIDER=gemini
 GEMINI_API_KEY=AIzaYourActualFreeKeyHere
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-3.5-flash-lite
 ```
 
 > **Security:** Your `GEMINI_API_KEY` stays strictly on the stateless Python backend — it is never bundled into the Chrome extension. Users can also optionally paste their own free key inside the extension's Settings gear if your shared quota is ever busy.

@@ -14,7 +14,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/Chrome%20Extension-Manifest%20V3-1F2421?style=flat-square&logo=googlechrome&logoColor=white" alt="Chrome Manifest V3" />
-  <img src="https://img.shields.io/badge/AI-Gemini%202.5%20Flash-264E36?style=flat-square&logo=googlegemini&logoColor=white" alt="Gemini 2.5 Flash" />
+  <img src="https://img.shields.io/badge/AI-Gemini%203.5%20Flash%20Lite-264E36?style=flat-square&logo=googlegemini&logoColor=white" alt="Gemini 3.5 Flash Lite" />
   <img src="https://img.shields.io/badge/Engine-FastAPI%20%2B%20OpenPyXL-B56E2B?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI + OpenPyXL" />
   <img src="https://img.shields.io/badge/Privacy-Zero%20Storage%20%C2%B7%20Auto--Forget-4A4E47?style=flat-square" alt="Zero Storage" />
 </p>
@@ -73,7 +73,7 @@ sequenceDiagram
     participant SP as Chrome Side Panel
     participant CS as Browser Content Script
     participant API as Stateless FastAPI Engine
-    participant AI as Google Gemini 2.5 Flash
+    participant AI as Google Gemini 3.5 Flash Lite
 
     User->>SP: Enter prompt on any website
     SP->>CS: Capture sanitized active page snapshot
@@ -184,7 +184,7 @@ Dataloom/
 │   │   ├── rate_limit.py             # In-memory sliding-window rate limiter
 │   │   ├── models/research.py        # Domain-agnostic schemas, blueprints & batch DTOs
 │   │   ├── engine/
-│   │   │   ├── llm_client.py         # Gemini 2.5 Flash structured outputs + Mock Mode
+│   │   │   ├── llm_client.py         # Gemini 3.5 Flash Lite structured outputs + Mock Mode
 │   │   │   ├── blueprint.py          # Deterministic local blueprint extractor (0 AI calls/row)
 │   │   │   ├── normalizer.py         # URL canonicalization, merging, deduplication & validation
 │   │   │   └── orchestrator.py       # Multi-page planner, batch runner & ephemeral RAM store

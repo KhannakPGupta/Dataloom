@@ -239,3 +239,44 @@ def test_router_returns_friendly_key_safe_error_instead_of_blank_500() -> None:
     assert "Gemini API key was rejected" in detail
     assert "AIzaFakeSecret" not in detail
 
+
+def test_gemini_retired_model_404_auto_upgrades_to_recommended_model() -> None:
+    """If an older model returns 404 with a recommended replacement, switch automatically."""
+    expected = _GeminiExtractionResult(
+        is_relevant=True,
+        reason="Auto-upgraded model extracted cleanly.",
+        fields=[_GeminiKV(key="product_name", value="Radiator Hose")],
+    )
+    seen_models: list[str] = []
+
+    class _RetiredModelMock:
+        def generate_content(self, *, model, contents, config):
+            seen_models.append(model)
+            if model == "gemini-2.5-flash":
+                raise RuntimeError(
+                    "404 NOT_FOUND. This model models/gemini-2.5-flash is no longer available "
+                    "to new users. Please update your code to use models/gemini-3.5-flash-lite."
+                )
+            return SimpleNamespace(parsed=expected, text=expected.model_dump_json())
+
+    client = GeminiLLMClient(
+        api_key="fake-key",
+        model="gemini-2.5-flash",
+        genai_client=SimpleNamespace(models=_RetiredModelMock()),
+        sleep_fn=lambda _s: None,
+    )
+    schema = DatasetSchema(
+        dataset_name="Hoses",
+        columns=[ColumnSchema(key="product_name", label="Product Name", type="text")],
+    )
+    snap = PageSnapshot(
+        url="https://partsasap.com/hose-1",
+        domain="partsasap.com",
+        title="Radiator Hose",
+        main_text="Radiator Hose",
+    )
+
+    result = client.extract_record("Find radiator hoses", schema, snap)
+    assert seen_models == ["gemini-2.5-flash", "gemini-3.5-flash-lite"]
+    assert result.fields["product_name"] == "Radiator Hose"
+
