@@ -190,10 +190,10 @@ def _parse_page_kv_and_sections(
     current_section: str | None = None
 
     for raw_line in primary_body.splitlines():
-        line = raw_line.strip()
+        line = re.sub(r"^[•\u2022\u25cf\-\*]+\s*", "", raw_line.strip()).strip()
         if not line:
             continue
-        kv_match = re.match(r"^([A-Za-z][A-Za-z0-9 /\-()#]{1,45})\s*:\s*(.+)$", line)
+        kv_match = re.match(r"^([A-Za-z][A-Za-z0-9 /\-()#.&]{1,48})\s*:\s*(.+)$", line)
         if kv_match:
             lbl = kv_match.group(1).strip().lower()
             val = kv_match.group(2).strip()

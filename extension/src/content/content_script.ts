@@ -241,7 +241,17 @@ function extractStructuredBlocks(
     }
   });
 
-  // 3. JSON-LD structured product/recipe/event metadata (fills any missing specs!)
+  // 3. Bulleted Label: Value spec lists (<li>Label: Value</li> — common on product & event pages)
+  doc.querySelectorAll("li").forEach((li) => {
+    if (blocks.length >= 220 || classifySection(li, doc) === "sidebar") return;
+    const raw = (li.textContent || "").replace(/\s+/g, " ").trim();
+    const m = raw.match(/^([A-Za-z][A-Za-z0-9 /\-()#.&]{1,48})\s*:\s*(.{1,300})$/);
+    if (m) {
+      addPair(m[1], m[2]);
+    }
+  });
+
+  // 4. JSON-LD structured product/recipe/event metadata (fills any missing specs!)
   for (const item of extractJsonLdBlocks(doc)) {
     for (const [k, v] of Object.entries(item)) {
       addPair(k, v);
