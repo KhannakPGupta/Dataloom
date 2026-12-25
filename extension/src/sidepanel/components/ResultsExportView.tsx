@@ -85,7 +85,7 @@ export function ResultsExportView({
             type="text"
             value={filename}
             onChange={(e) => setFilename(e.target.value)}
-            placeholder="Agricultural_Hoses_Research"
+            placeholder="Dataloom_Export"
             className="ext-input w-full px-2.5 py-1.5 text-xs font-mono-atlas"
           />
         </div>

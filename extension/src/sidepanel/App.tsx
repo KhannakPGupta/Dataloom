@@ -28,12 +28,6 @@ import { PlanPreview } from "./components/PlanPreview";
 import { ProgressView } from "./components/ProgressView";
 import { ResultsExportView } from "./components/ResultsExportView";
 
-const EXAMPLE_PROMPTS = [
-  "Find all agricultural hoses on this website and collect their product names, product codes, diameters, materials, pressure ratings, lengths, and prices.",
-  "Find all recipes containing paneer on this website. Collect recipe names, ingredients, quantities, cooking time, servings, and instructions.",
-  "Find all upcoming events on this website and collect their titles, dates, venues, and registration links.",
-];
-
 export function App() {
   const [apiUrl, setApiUrl] = useState(DEFAULT_API_BASE_URL);
   const [userGeminiKey, setUserGeminiKey] = useState("");
@@ -524,29 +518,9 @@ export function App() {
                 required
                 value={objective}
                 onChange={(e) => setObjective(e.target.value)}
-                placeholder="Example: Find all agricultural hoses on this website and collect their product names, product codes, diameters, materials, pressure ratings, lengths, and prices."
+                placeholder="Describe what you want to find and which details to collect into Excel..."
                 className="ext-input w-full p-2.5 text-xs"
               />
-
-              <div className="space-y-1">
-                <div className="font-mono-atlas text-[10px] font-semibold text-[#6E685C] uppercase">
-                  Example prompts
-                </div>
-                <div className="flex flex-wrap gap-1">
-                  {["Agricultural Hoses", "Paneer Recipes", "Upcoming Events"].map(
-                    (label, idx) => (
-                      <button
-                        key={label}
-                        type="button"
-                        onClick={() => setObjective(EXAMPLE_PROMPTS[idx])}
-                        className="font-mono-atlas text-[10px] bg-[#FAF6EC] hover:bg-[#EFE8D8] border border-[#D4CBB7] text-[#3B3F39] px-2 py-1 transition"
-                      >
-                        {label}
-                      </button>
-                    )
-                  )}
-                </div>
-              </div>
             </div>
 
             {error && (
