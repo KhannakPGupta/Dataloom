@@ -77,6 +77,17 @@ def _is_likely_detail_page(
     )
 
 
+def _normalize_keywords(raw_keywords: list[str]) -> list[str]:
+    """Split multi-word phrases (e.g. 'hydraulic hose') into clean tokens so reordered titles match."""
+    stop = {"the", "and", "for", "with", "all", "from", "this", "that", "on", "of", "in", "to"}
+    out: list[str] = []
+    for kw in raw_keywords:
+        for tok in re.findall(r"[a-z0-9]+", kw.lower()):
+            if len(tok) >= 3 and tok not in stop and tok not in out:
+                out.append(tok)
+    return out or raw_keywords
+
+
 def evaluate_listing_with_blueprint(
     blueprint: SiteExtractionBlueprint,
     plan: ResearchPlan,
@@ -85,7 +96,7 @@ def evaluate_listing_with_blueprint(
     visited_canonicals: set[str] | None = None,
 ) -> PageEvaluation | None:
     """Deterministically evaluate a listing/pagination page using learned site patterns."""
-    keywords = blueprint.relevance_keywords or plan.topic_keywords
+    keywords = _normalize_keywords(blueprint.relevance_keywords or plan.topic_keywords)
     if not keywords:
         return None
 
@@ -145,39 +156,9 @@ def evaluate_listing_with_blueprint(
                 )
             )
 
-    visited = visited_canonicals or set()
-    current_canonical = canonicalize_url(snapshot.url)
-    pagination_url: str | None = None
-    pagination_handle: str | None = None
-
-    # Pass 1: Prefer explicit "Next / › / » / Load More" controls (skipping Previous / ‹ / «)
-    for pg in snapshot.pagination_controls:
-        label = f"{pg.text} {pg.aria_label or ''}".strip().lower()
-        if any(bad in label for bad in ("prev", "previous", "‹", "«", "first")):
-            continue
-        is_next = any(tok in label for tok in ("next", "more", "›", "»"))
-        if is_next:
-            if pg.href:
-                cand = canonicalize_url(pg.href, base_url=snapshot.url)
-                if cand != current_canonical and cand not in visited:
-                    pagination_url = pg.href
-                    break
-            elif pg.handle and pagination_handle is None:
-                pagination_handle = pg.handle
-
-    # Pass 2: If no explicit "Next" link matched, pick the first UNVISITED numbered page link
-    if not pagination_url and not pagination_handle:
-        for pg in snapshot.pagination_controls:
-            label = f"{pg.text} {pg.aria_label or ''}".strip().lower()
-            if any(bad in label for bad in ("prev", "previous", "‹", "«", "first")):
-                continue
-            if pg.href:
-                cand = canonicalize_url(pg.href, base_url=snapshot.url)
-                if cand != current_canonical and cand not in visited:
-                    pagination_url = pg.href
-                    break
-            elif pg.handle and pagination_handle is None:
-                pagination_handle = pg.handle
+    pagination_url, pagination_handle = pick_next_pagination_control(
+        snapshot, visited_canonicals
+    )
 
     # If zero relevant links and no pagination were found on a non-empty listing page,
     # return None so the orchestrator can optionally fall back to the LLM.
@@ -197,6 +178,55 @@ def evaluate_listing_with_blueprint(
         pagination_url=pagination_url,
         pagination_handle=pagination_handle,
     )
+
+
+def pick_next_pagination_control(
+    snapshot: PageSnapshot,
+    visited_canonicals: set[str] | None = None,
+) -> tuple[str | None, str | None]:
+    """
+    Deterministically pick the next unvisited pagination URL or clickable button handle.
+    Prefers explicit Next / Load More controls (skipping Previous/First), then falls back
+    to the first unvisited numbered page link.
+    """
+    visited = visited_canonicals or set()
+    current_canonical = canonicalize_url(snapshot.url)
+    pagination_url: str | None = None
+    pagination_handle: str | None = None
+
+    # Pass 1: Prefer explicit "Next / › / » / Load More" controls (skipping Previous / ‹ / «)
+    for pg in snapshot.pagination_controls:
+        label = f"{pg.text} {pg.aria_label or ''}".strip().lower()
+        if any(bad in label for bad in ("prev", "previous", "‹", "«", "first")):
+            continue
+        is_next = any(tok in label for tok in ("next", "more", "›", "»"))
+        if is_next:
+            if pg.href:
+                cand = canonicalize_url(pg.href, base_url=snapshot.url)
+                if cand != current_canonical and cand not in visited:
+                    pagination_url = pg.href
+                    break
+                # If a "Next" link uses href="#" / same URL, treat it as a clickable JS handle
+                if cand == current_canonical and pg.handle and pagination_handle is None:
+                    pagination_handle = pg.handle
+            elif pg.handle and pagination_handle is None:
+                pagination_handle = pg.handle
+
+    # Pass 2: If no explicit "Next" link matched, pick the first UNVISITED numbered page link
+    if not pagination_url and not pagination_handle:
+        for pg in snapshot.pagination_controls:
+            label = f"{pg.text} {pg.aria_label or ''}".strip().lower()
+            if any(bad in label for bad in ("prev", "previous", "‹", "«", "first")):
+                continue
+            if pg.href:
+                cand = canonicalize_url(pg.href, base_url=snapshot.url)
+                if cand != current_canonical and cand not in visited:
+                    pagination_url = pg.href
+                    break
+            elif pg.handle and pagination_handle is None:
+                pagination_handle = pg.handle
+
+    return pagination_url, pagination_handle
 
 
 def _parse_page_kv_and_sections(
@@ -309,7 +339,7 @@ def extract_record_with_blueprint(
 
     # Verify relevance against learned keywords (ignoring sidebars).
     # If the URL was already relevance-verified on the listing page, require only >= 1 match.
-    keywords = blueprint.relevance_keywords
+    keywords = _normalize_keywords(blueprint.relevance_keywords)
     if keywords:
         min_matches = 1 if pre_verified else max(1, min(len(keywords), 2 if len(keywords) >= 2 else 1))
         score, matched = _keyword_match_score(primary_text, keywords)

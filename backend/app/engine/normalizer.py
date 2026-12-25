@@ -171,8 +171,8 @@ def build_entity_key(
     ]
     for key in code_candidates:
         val = normalized_data.get(key)
-        if isinstance(val, str) and val.strip():
-            return f"code:{_slug_key(val)}"
+        if val is not None and not isinstance(val, (bool, list, dict)) and str(val).strip():
+            return f"code:{_slug_key(str(val))}"
 
     name_candidates = [
         col.key

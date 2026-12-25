@@ -421,9 +421,10 @@ function buildSnapshotFromDocument(
       .replace(/\s+/g, " ")
       .trim();
     const aria = (el.getAttribute("aria-label") || "").trim();
+    const titleAttr = (el.getAttribute("title") || "").trim();
     const imgAlt = (el.querySelector("img[alt]")?.getAttribute("alt") || "").trim();
-    const combinedLabel = `${text} ${aria}`.trim() || imgAlt;
-    if (!combinedLabel) return;
+    const className = (el.getAttribute("class") || "").toLowerCase();
+    const combinedLabel = `${text} ${aria} ${titleAttr}`.trim() || imgAlt;
 
     const section = classifySection(el, doc);
     const rel = (el.getAttribute("rel") || "").toLowerCase();
@@ -433,25 +434,69 @@ function buildSnapshotFromDocument(
         '[class*="carousel" i], [class*="slider" i], [class*="gallery" i], [class*="review" i], #reviews'
       )
     );
+    const inPaginationContainer = Boolean(
+      el.closest(
+        '[aria-label*="pag" i], [aria-labelledby*="pag" i], .pagination, .pager, .pages, .pages-items, [class*="paginat" i], [class*="pages-item" i]'
+      )
+    );
+    let samePathPagedHref = false;
+    try {
+      const targetParsed = new URL(href);
+      samePathPagedHref =
+        targetParsed.origin === parsedUrl.origin &&
+        targetParsed.pathname === parsedUrl.pathname &&
+        /[?&](p|page|pg|paged)=\d+/i.test(targetParsed.search);
+    } catch {
+      samePathPagedHref = false;
+    }
+
+    const isDisabledControl =
+      el.hasAttribute("disabled") ||
+      el.getAttribute("aria-disabled") === "true" ||
+      /\b(disabled|is-disabled)\b/.test(className);
+
+    const isPaginationClass =
+      /\b(next|pages-item-next|pagination-next|page-next|pager-next|load-more)\b/.test(
+        className
+      ) || Boolean(el.closest(".pages-item-next, .pagination-next, .next"));
+
+    const isPaginationText =
+      /^(next|next page|page next|more results|load more|show more|›|»|>|page \d+|\d+)$/i.test(
+        text || aria || titleAttr
+      );
+
     const isPagination =
       !inCarouselOrReview &&
+      !isDisabledControl &&
       (rel === "next" ||
-        /^(next|next page|more results|load more|›|»|page \d+)$/i.test(combinedLabel) ||
-        Boolean(el.closest('[aria-label*="pagination" i], .pagination, .pager')));
+        isPaginationClass ||
+        samePathPagedHref ||
+        (inPaginationContainer && (isPaginationText || Boolean(titleAttr) || Boolean(aria))) ||
+        /^(next|next page|page next|more results|load more|›|»)$/i.test(combinedLabel));
 
-    if (isPagination && paginationControls.length < 12) {
-      paginationControls.push({
-        handle: assignHandle(el, counter, isLiveDoc),
-        tag: "a",
-        role: "pagination",
-        text: combinedLabel.slice(0, 60),
-        href,
-        aria_label: aria || null,
-        section,
-        snippet: "",
-      });
+    if (isPagination && paginationControls.length < 30) {
+      const pgLabel = (titleAttr || aria || text || (isPaginationClass ? "Next" : "")).slice(0, 60);
+      const isJsOnlyHref =
+        !rawHref ||
+        rawHref.trim().startsWith("#") ||
+        rawHref.trim().toLowerCase().startsWith("javascript:") ||
+        href.split("#")[0] === pageUrl.split("#")[0];
+      if (pgLabel || samePathPagedHref) {
+        paginationControls.push({
+          handle: assignHandle(el, counter, isLiveDoc),
+          tag: "a",
+          role: "pagination",
+          text: pgLabel || "Next",
+          href: isJsOnlyHref ? null : href,
+          aria_label: aria || titleAttr || null,
+          section,
+          snippet: "",
+        });
+      }
       return;
     }
+
+    if (!combinedLabel) return;
 
     if (section === "nav" || section === "header") {
       if (!seenNavHrefs.has(href) && navigationLinks.length < 30) {
@@ -513,32 +558,74 @@ function buildSnapshotFromDocument(
     }
   });
 
-  // 3. Button-based "Load More" / "Next Page" pagination controls (common on React/Shopify sites)
-  if (paginationControls.length < 12) {
-    doc.querySelectorAll("button, [role='button']").forEach((btn) => {
-      if (paginationControls.length >= 12 || !isVisibleInLiveDoc(btn, isLiveDoc)) return;
-      const text = (
-        (isLiveDoc ? (btn as HTMLElement).innerText : btn.textContent) || ""
+  // 3. Button-based & href-less JS pagination controls (React / Algolia / Klevu / Shopify / Magento)
+  if (paginationControls.length < 30) {
+    doc
+      .querySelectorAll(
+        'button, [role="button"], .pagination a:not([href]), .pages a:not([href]), [aria-label*="pag" i] a:not([href]), [aria-labelledby*="pag" i] a:not([href])'
       )
-        .replace(/\s+/g, " ")
-        .trim();
-      const aria = btn.getAttribute("aria-label") || "";
-      const label = `${text} ${aria}`.trim();
-      if (
-        /^(load more|show more|view more|more results|next|next page|›|»)$/i.test(label)
-      ) {
-        paginationControls.push({
-          handle: assignHandle(btn, counter, isLiveDoc),
-          tag: "button",
-          role: "pagination",
-          text: label.slice(0, 60),
-          href: null,
-          aria_label: aria || null,
-          section: classifySection(btn, doc),
-          snippet: "",
-        });
-      }
-    });
+      .forEach((btn) => {
+        if (paginationControls.length >= 30 || !isVisibleInLiveDoc(btn, isLiveDoc)) return;
+        if (
+          btn.hasAttribute("disabled") ||
+          btn.getAttribute("aria-disabled") === "true" ||
+          /\b(disabled|is-disabled)\b/i.test(btn.getAttribute("class") || "")
+        ) {
+          return;
+        }
+        if (
+          btn.closest(
+            '[class*="carousel" i], [class*="slider" i], [class*="gallery" i], [class*="review" i], #reviews'
+          )
+        ) {
+          return;
+        }
+        const text = (
+          (isLiveDoc ? (btn as HTMLElement).innerText : btn.textContent) || ""
+        )
+          .replace(/\s+/g, " ")
+          .trim();
+        const aria = (btn.getAttribute("aria-label") || "").trim();
+        const titleAttr = (btn.getAttribute("title") || "").trim();
+        const cls = (btn.getAttribute("class") || "").toLowerCase();
+        const label = `${text} ${aria} ${titleAttr}`.trim();
+        const inPager = Boolean(
+          btn.closest(
+            '[aria-label*="pag" i], [aria-labelledby*="pag" i], .pagination, .pager, .pages, .pages-items, [class*="paginat" i]'
+          )
+        );
+        const isNextBtn =
+          /^(load more|show more|view more|more results|next|next page|page next|›|»)$/i.test(
+            label
+          ) ||
+          (inPager && (/\bnext\b/i.test(label) || /\bnext\b/.test(cls)));
+        if (isNextBtn) {
+          paginationControls.push({
+            handle: assignHandle(btn, counter, isLiveDoc),
+            tag: btn.tagName.toLowerCase(),
+            role: "pagination",
+            text: (titleAttr || aria || text || "Next").slice(0, 60),
+            href: null,
+            aria_label: aria || titleAttr || null,
+            section: classifySection(btn, doc),
+            snippet: "",
+          });
+        }
+      });
+  }
+
+  // Prioritize explicit "Next" / "Load More" controls first so they are never truncated
+  paginationControls.sort((a, b) => {
+    const score = (c: InteractiveElement) => {
+      const lbl = `${c.text} ${c.aria_label || ""}`.toLowerCase();
+      if (/\b(prev|previous|first)\b|[‹«]/.test(lbl)) return 3;
+      if (/\b(next|more)\b|[›»]/.test(lbl)) return 0;
+      return 1;
+    };
+    return score(a) - score(b);
+  });
+  if (paginationControls.length > 20) {
+    paginationControls.length = 20;
   }
 
   const mainText = extractMainText(doc, isLiveDoc);
@@ -779,8 +866,16 @@ function executeActionInPage(action: NextAction): {
         error: `Blocked potentially mutating action ('${label.trim()}') without confirmation.`,
       };
     }
-    if (el instanceof HTMLAnchorElement && el.href) {
-      return { ok: true, targetUrl: el.href };
+    if (el instanceof HTMLAnchorElement) {
+      const rawAttr = (el.getAttribute("href") || "").trim();
+      const isRealLink =
+        rawAttr.length > 0 &&
+        !rawAttr.startsWith("#") &&
+        !rawAttr.toLowerCase().startsWith("javascript:") &&
+        el.href.split("#")[0] !== window.location.href.split("#")[0];
+      if (isRealLink && el.href) {
+        return { ok: true, targetUrl: el.href };
+      }
     }
     el.click();
     return { ok: true, navigated: true };

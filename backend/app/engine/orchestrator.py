@@ -11,6 +11,7 @@ from app.engine.blueprint import (
     evaluate_listing_with_blueprint,
     extract_record_with_blueprint,
     learn_detail_url_substrings,
+    pick_next_pagination_control,
     refine_blueprint_from_sample,
 )
 from app.engine.llm_client import LLMClient
@@ -515,10 +516,22 @@ class ResearchOrchestrator:
                         status="queued",
                     )
 
-            if evaluation.pagination_url:
-                next_page_url = canonicalize_url(
-                    evaluation.pagination_url, base_url=page.url
+            # Safety net: if an LLM evaluation found relevant items on a listing page
+            # (e.g. Page 1) but omitted pagination or echoed the current URL, fall back
+            # to deterministic pagination discovery so we never stop after Page 1!
+            next_pg_url = evaluation.pagination_url
+            next_pg_handle = evaluation.pagination_handle
+            if next_pg_url:
+                cand_pg = canonicalize_url(next_pg_url, base_url=page.url)
+                if cand_pg == canonical or cand_pg in rt.visited_canonicals:
+                    next_pg_url = None
+            if not next_pg_url and not next_pg_handle and page.pagination_controls:
+                next_pg_url, next_pg_handle = pick_next_pagination_control(
+                    page, rt.visited_canonicals | rt.queued_canonicals
                 )
+
+            if next_pg_url:
+                next_page_url = canonicalize_url(next_pg_url, base_url=page.url)
                 if (
                     same_domain(next_page_url, state.domain)
                     and next_page_url not in rt.visited_canonicals
@@ -535,8 +548,8 @@ class ResearchOrchestrator:
                         status="queued",
                         relevance_reason="Next pagination result page.",
                     )
-            elif evaluation.pagination_handle and rt.paginate_clicks < 50:
-                rt.pending_paginate_handle = evaluation.pagination_handle
+            elif next_pg_handle and rt.paginate_clicks < 500:
+                rt.pending_paginate_handle = next_pg_handle
 
             if rt.pending_paginate_handle and not rt.url_queue:
                 handle_to_click = rt.pending_paginate_handle
@@ -749,7 +762,10 @@ class ResearchOrchestrator:
             ).strip()
             return NextAction(action_type="finish", reason=state.notice)
 
-        # Drain any already-visited URLs from the front of the queue
+        # Drain already-visited URLs from the front of the queue.
+        # Listing/pagination pages ALWAYS run individually in the live tab so JS-rendered
+        # search grids (Algolia, Magento Live Search, Klevu, React) populate Page 2+ reliably,
+        # while detail pages run 6x in parallel via fastFetch!
         pending_batch: list[str] = []
         max_pop = rt.batch_size if (rt.supports_batch and rt.blueprint is not None) else 1
         if state.limits.max_pages is not None:
@@ -757,11 +773,30 @@ class ResearchOrchestrator:
             max_pop = min(max_pop, remaining_budget)
 
         while rt.url_queue and len(pending_batch) < max_pop:
-            next_url = rt.url_queue.pop(0)
-            canonical = canonicalize_url(next_url)
+            peek_url = rt.url_queue[0]
+            canonical = canonicalize_url(peek_url)
             if canonical in rt.visited_canonicals:
+                rt.url_queue.pop(0)
                 continue
-            pending_batch.append(next_url)
+            is_listing_url = rt.queued_page_types.get(canonical) == "listing"
+            if is_listing_url:
+                # If we already accumulated detail URLs for a batch, finish that batch first;
+                # otherwise pop this listing page alone so it opens in the live tab!
+                if pending_batch:
+                    break
+                rt.url_queue.pop(0)
+                state.stats.queued_pages = len(rt.url_queue)
+                return NextAction(
+                    action_type="navigate",
+                    target_url=peek_url,
+                    prefer_live_tab=True,
+                    reason=(
+                        f"Loading next results page in live tab "
+                        f"({len(rt.url_queue)} queued)."
+                    ),
+                )
+            rt.url_queue.pop(0)
+            pending_batch.append(peek_url)
 
         if len(pending_batch) > 1:
             state.stats.queued_pages = len(rt.url_queue)
@@ -782,7 +817,7 @@ class ResearchOrchestrator:
                 reason=f"Visiting queued page ({len(rt.url_queue)} remaining in queue).",
             )
 
-        if rt.pending_paginate_handle and rt.paginate_clicks < 50:
+        if rt.pending_paginate_handle and rt.paginate_clicks < 500:
             handle_to_click = rt.pending_paginate_handle
             rt.pending_paginate_handle = None
             rt.paginate_clicks += 1

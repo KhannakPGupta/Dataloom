@@ -113,6 +113,7 @@ export interface NextAction {
   query?: string | null;
   reason: string;
   requires_confirmation: boolean;
+  prefer_live_tab?: boolean;
 }
 
 export interface ExtractedRecord {

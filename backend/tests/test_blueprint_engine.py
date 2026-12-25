@@ -603,3 +603,155 @@ def test_self_validating_blueprint_learns_colonless_oem_line_automatically() -> 
     assert res.fields["oem_numbers"] == "407438R1, 82C60, TY3011"
     assert coverage == 1.0
 
+
+def test_blueprint_matches_reordered_multiword_keywords_on_page_2() -> None:
+    """Multi-word keywords like 'hydraulic hose' must still match 'Hose, Hydraulic 1/2in' on Page 2+."""
+    from app.engine.blueprint import evaluate_listing_with_blueprint
+    from app.models.research import InteractiveElement
+
+    bp = SiteExtractionBlueprint(
+        domain="partsasap.example",
+        relevance_keywords=["hydraulic hose"],
+    )
+    plan = ResearchPlan(
+        objective_summary="Find hydraulic hoses",
+        target_entity="hydraulic hoses",
+        topic_keywords=["hydraulic hose"],
+    )
+    snap = PageSnapshot(
+        url="https://partsasap.example/catalogsearch/result/?p=2&q=hydraulic+hose",
+        domain="partsasap.example",
+        title="Search Results Page 2",
+        page_hint="listing",
+        candidate_links=[
+            InteractiveElement(
+                handle="l1",
+                text="Hose, Hydraulic 1/2\" x 96\" NPT",
+                href="https://partsasap.example/hose-hydraulic-96.html",
+                snippet="$38.99",
+                section="main",
+            )
+        ],
+        pagination_controls=[
+            InteractiveElement(
+                handle="p-next",
+                role="pagination",
+                text="Page Next",
+                aria_label="Next",
+                href="https://partsasap.example/catalogsearch/result/?p=3&q=hydraulic+hose",
+                section="main",
+            )
+        ],
+    )
+    ev = evaluate_listing_with_blueprint(
+        bp,
+        plan,
+        snap,
+        visited_canonicals={"https://partsasap.example/catalogsearch/result?p=2&q=hydraulic+hose"},
+    )
+    assert ev is not None
+    assert ev.relevant_urls == ["https://partsasap.example/hose-hydraulic-96.html"]
+    assert ev.pagination_url == "https://partsasap.example/catalogsearch/result/?p=3&q=hydraulic+hose"
+
+
+def test_orchestrator_recovers_pagination_when_llm_omits_it_and_uses_live_tab() -> None:
+    """Even if Gemini omits pagination_url on Page 1, orchestrator must recover Page 2 from
+    snapshot.pagination_controls and navigate Page 2 with prefer_live_tab=True (not batched).
+    """
+
+    class _ForgetfulPaginationLLM(MockLLMClient):
+        def evaluate_page(self, objective, plan, snapshot):
+            ev = super().evaluate_page(objective, plan, snapshot)
+            # Simulate an LLM forgetting the optional pagination_url on Page 1!
+            ev.pagination_url = None
+            ev.pagination_handle = None
+            return ev
+
+    app = create_app(Settings(_env_file=None, llm_provider="mock"), llm_client=_ForgetfulPaginationLLM())
+    client = TestClient(app)
+    domain = "partsasap.example"
+    page1_url = f"https://{domain}/catalogsearch/result/?q=hydraulic+hose"
+    page2_url = f"https://{domain}/catalogsearch/result/?p=2&q=hydraulic+hose"
+
+    plan = client.post(
+        "/api/v1/research/plan",
+        json={
+            "objective": "Find all hydraulic hoses and collect product names and prices.",
+            "initial_page": {
+                "url": page1_url,
+                "domain": domain,
+                "title": "Search Results Page 1",
+                "page_hint": "listing",
+                "candidate_links": [
+                    {
+                        "handle": "p1-1",
+                        "text": "Hydraulic Hose 96in x 1/2in",
+                        "href": f"https://{domain}/hydraulic-hose-1.html",
+                        "snippet": "$38.99",
+                        "section": "main",
+                    },
+                    {
+                        "handle": "p1-2",
+                        "text": "Hydraulic Hose 84in x 3/8in",
+                        "href": f"https://{domain}/hydraulic-hose-2.html",
+                        "snippet": "$30.99",
+                        "section": "main",
+                    },
+                ],
+                "pagination_controls": [
+                    {
+                        "handle": "pg-next",
+                        "role": "pagination",
+                        "text": "Next",
+                        "href": page2_url,
+                        "section": "main",
+                    }
+                ],
+            },
+            "supports_batch": True,
+            "batch_size": 6,
+        },
+    ).json()
+    task_id = plan["id"]
+
+    # Step 1: start -> navigates to detail #1
+    s1 = client.post(f"/api/v1/research/{task_id}/start").json()
+    assert s1["next_action"]["action_type"] == "navigate"
+    assert s1["next_action"]["target_url"] == f"https://{domain}/hydraulic-hose-1.html"
+    assert s1["next_action"]["prefer_live_tab"] is False
+
+    # Step 2: submit detail #1 -> learns blueprint -> next should be detail #2 ONLY (not mixed with Page 2!)
+    s2 = client.post(
+        f"/api/v1/research/{task_id}/step",
+        json={
+            "page": {
+                "url": f"https://{domain}/hydraulic-hose-1.html",
+                "domain": domain,
+                "title": "Hydraulic Hose 96in x 1/2in",
+                "page_hint": "detail",
+                "main_text": "Hydraulic Hose 96in x 1/2in\nPrice: $38.99",
+            }
+        },
+    ).json()
+    assert s2["next_action"]["action_type"] == "navigate"
+    assert s2["next_action"]["target_url"] == f"https://{domain}/hydraulic-hose-2.html"
+    assert s2["next_action"]["prefer_live_tab"] is False
+
+    # Step 3: submit detail #2 -> next MUST be Page 2 with prefer_live_tab=True!
+    s3 = client.post(
+        f"/api/v1/research/{task_id}/step",
+        json={
+            "page": {
+                "url": f"https://{domain}/hydraulic-hose-2.html",
+                "domain": domain,
+                "title": "Hydraulic Hose 84in x 3/8in",
+                "page_hint": "detail",
+                "main_text": "Hydraulic Hose 84in x 3/8in\nPrice: $30.99",
+            }
+        },
+    ).json()
+    assert s3["next_action"]["action_type"] == "navigate"
+    assert s3["next_action"]["prefer_live_tab"] is True
+    assert "p=2" in s3["next_action"]["target_url"]
+
+

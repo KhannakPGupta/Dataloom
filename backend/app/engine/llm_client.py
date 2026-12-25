@@ -340,7 +340,9 @@ class GeminiLLMClient(LLMClient):
             "explicitly skip unrelated items or sidebar recommendations. "
             "If this is a listing page, extract any partial preview fields visible in the cards "
             "into listing_previews as key/value pairs (e.g., key='__title__', key='__price__'). "
-            "If pagination exists, provide pagination_url (for links) or pagination_handle (for Load More buttons)."
+            "IMPORTANT: If pagination_controls contains a 'Next' or next-page link/button, "
+            "ALWAYS populate pagination_url (for real links with href) or pagination_handle "
+            "(for JS buttons/Load More controls where href is null) so Dataloom collects ALL pages, not just Page 1."
         )
         payload = {
             "objective": objective,
@@ -350,7 +352,7 @@ class GeminiLLMClient(LLMClient):
                 "title": snapshot.title,
                 "page_hint": snapshot.page_hint,
                 "candidate_links": [c.model_dump() for c in snapshot.candidate_links[:120]],
-                "pagination_controls": [p.model_dump() for p in snapshot.pagination_controls[:12]],
+                "pagination_controls": [p.model_dump() for p in snapshot.pagination_controls[:20]],
                 "main_text_preview": snapshot.main_text[:4500],
             },
         }

@@ -242,32 +242,35 @@ async function runResearchLoop(
         if (currentAction.action_type === "navigate" && currentAction.target_url) {
           failedUrl = currentAction.target_url;
 
-          // Ultra-fast same-origin HTML fetch first (~30-80ms); falls back automatically
-          // to full browser-tab navigation if the page is a client-rendered JS SPA.
+          // Listing/pagination pages open in the live Chrome tab (prefer_live_tab) so
+          // client-side JS search grids render Page 2+ reliably; detail pages use ultra-fast
+          // same-origin HTML fetch (~30-80ms) with automatic tab fallback for SPAs.
           let usedFastFetch = false;
-          try {
-            await ensureContentScript(tabId);
-            const fastRes = (await chrome.tabs.sendMessage(tabId, {
-              type: "CONTENT_FAST_FETCH",
-              url: currentAction.target_url,
-            } satisfies ExtensionMessage)) as {
-              ok: boolean;
-              snapshot?: PageSnapshot;
-              needsTabFallback?: boolean;
-            };
-            if (fastRes?.ok && fastRes.snapshot) {
-              fastSnapshot = fastRes.snapshot;
-              usedFastFetch = true;
+          if (!currentAction.prefer_live_tab) {
+            try {
+              await ensureContentScript(tabId);
+              const fastRes = (await chrome.tabs.sendMessage(tabId, {
+                type: "CONTENT_FAST_FETCH",
+                url: currentAction.target_url,
+              } satisfies ExtensionMessage)) as {
+                ok: boolean;
+                snapshot?: PageSnapshot;
+                needsTabFallback?: boolean;
+              };
+              if (fastRes?.ok && fastRes.snapshot) {
+                fastSnapshot = fastRes.snapshot;
+                usedFastFetch = true;
+              }
+            } catch {
+              usedFastFetch = false;
             }
-          } catch {
-            usedFastFetch = false;
           }
 
           if (!usedFastFetch) {
             const loadPromise = waitForTabNavigationOrSettle(tabId, undefined, 15000);
             await chrome.tabs.update(tabId, { url: currentAction.target_url });
             await loadPromise;
-            await sleep(250);
+            await sleep(currentAction.prefer_live_tab ? 600 : 250);
           }
         } else if (
           currentAction.action_type === "search" ||
@@ -278,10 +281,13 @@ async function runResearchLoop(
           await ensureContentScript(tabId);
           const beforeTab = await chrome.tabs.get(tabId).catch(() => null);
           const loadPromise =
-            currentAction.action_type === "scroll" ||
-            currentAction.action_type === "paginate"
+            currentAction.action_type === "scroll"
               ? sleep(700)
-              : waitForTabNavigationOrSettle(tabId, beforeTab?.url, 10000);
+              : waitForTabNavigationOrSettle(
+                  tabId,
+                  beforeTab?.url,
+                  currentAction.action_type === "paginate" ? 6000 : 10000
+                );
 
           const execRes = (await chrome.tabs.sendMessage(tabId, {
             type: "CONTENT_EXECUTE_ACTION",
@@ -304,7 +310,12 @@ async function runResearchLoop(
           } else {
             await loadPromise;
           }
-          await sleep(currentAction.action_type === "search" ? 700 : 250);
+          await sleep(
+            currentAction.action_type === "search" ||
+              currentAction.action_type === "paginate"
+              ? 700
+              : 250
+          );
         }
       } catch (navErr) {
         pageError = navErr instanceof Error ? navErr.message : "Navigation error.";

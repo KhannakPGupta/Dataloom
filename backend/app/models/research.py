@@ -141,6 +141,7 @@ class NextAction(BaseModel):
     query: str | None = None
     reason: str
     requires_confirmation: bool = False
+    prefer_live_tab: bool = False
 
 
 class PageVisitLog(BaseModel):
