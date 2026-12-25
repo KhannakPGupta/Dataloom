@@ -53,6 +53,7 @@ class _TaskRuntime:
     listing_url_patterns: list[str] = field(default_factory=list)
     ai_fallback_calls: int = 0
     url_queue: list[str] = field(default_factory=list)
+    queued_page_types: dict[str, str] = field(default_factory=dict)
     visited_canonicals: set[str] = field(default_factory=set)
     queued_canonicals: set[str] = field(default_factory=set)
     listing_previews: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -394,18 +395,27 @@ class ResearchOrchestrator:
         rt.queued_canonicals.discard(canonical)
         state.stats.pages_visited += 1
 
-        # FAST PATH 1: If this is clearly a detail page (either blueprint-matched or explicit
-        # detail page hint with no pagination), go straight to detail extraction (which checks
-        # relevance itself), saving a redundant evaluate_page LLM call!
+        expected_kind = rt.queued_page_types.get(canonical)
+        is_search_like = any(
+            tok in canonical.lower()
+            for tok in ("/search", "/catalogsearch", "?q=", "&q=", "?page=", "&page=", "?p=", "&p=")
+        )
+
+        # FAST PATH 1: If we explicitly queued this URL as a detail item from a listing page
+        # (and it's not a search/pagination URL), ALWAYS extract it as a detail page!
+        # This prevents e-commerce product pages with review pagers or related-item sliders
+        # from being misclassified as listing pages.
         if (
-            (rt.blueprint is not None and _is_likely_detail_page(page, rt.blueprint))
+            (expected_kind == "detail" and not is_search_like)
+            or (rt.blueprint is not None and expected_kind != "listing" and _is_likely_detail_page(page, rt.blueprint))
             or (
-                page.page_hint == "detail"
+                expected_kind != "listing"
+                and page.page_hint == "detail"
                 and not page.pagination_controls
                 and len(page.candidate_links) < 6
             )
         ):
-            self._extract_detail_page(rt, page, canonical)
+            self._extract_detail_page(rt, page, canonical, pre_verified=(expected_kind == "detail"))
             return None
 
         # FAST PATH 2: If blueprint is active and this is a listing/pagination page,
@@ -491,6 +501,7 @@ class ResearchOrchestrator:
                 ):
                     rt.url_queue.append(full_url)
                     rt.queued_canonicals.add(full_url)
+                    rt.queued_page_types[full_url] = "detail"
                     state.stats.relevant_found += 1
                     self._record_page_log(
                         rt,
@@ -511,6 +522,7 @@ class ResearchOrchestrator:
                 ):
                     rt.url_queue.append(next_page_url)
                     rt.queued_canonicals.add(next_page_url)
+                    rt.queued_page_types[next_page_url] = "listing"
                     self._record_page_log(
                         rt,
                         url=next_page_url,
@@ -549,14 +561,22 @@ class ResearchOrchestrator:
         return None
 
     def _extract_detail_page(
-        self, rt: _TaskRuntime, page: PageSnapshot, canonical: str
+        self,
+        rt: _TaskRuntime,
+        page: PageSnapshot,
+        canonical: str,
+        *,
+        pre_verified: bool = False,
     ) -> None:
         state = rt.state
         extraction = None
 
         if rt.blueprint is not None:
             bp_result, coverage = extract_record_with_blueprint(
-                rt.blueprint, state.schema_def, page
+                rt.blueprint,
+                state.schema_def,
+                page,
+                pre_verified=pre_verified,
             )
             # Accept locally unless a rich page yielded 0 fields (rare outlier layout)
             is_outlier = (

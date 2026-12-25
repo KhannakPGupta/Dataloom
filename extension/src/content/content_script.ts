@@ -403,10 +403,16 @@ function buildSnapshotFromDocument(
     const section = classifySection(el, doc);
     const rel = (el.getAttribute("rel") || "").toLowerCase();
 
+    const inCarouselOrReview = Boolean(
+      el.closest(
+        '[class*="carousel" i], [class*="slider" i], [class*="gallery" i], [class*="review" i], #reviews'
+      )
+    );
     const isPagination =
-      rel === "next" ||
-      /^(next|next page|more results|load more|›|»|page \d+)$/i.test(combinedLabel) ||
-      Boolean(el.closest('[aria-label*="pagination" i], .pagination, .pager'));
+      !inCarouselOrReview &&
+      (rel === "next" ||
+        /^(next|next page|more results|load more|›|»|page \d+)$/i.test(combinedLabel) ||
+        Boolean(el.closest('[aria-label*="pagination" i], .pagination, .pager')));
 
     if (isPagination && paginationControls.length < 12) {
       paginationControls.push({
@@ -503,7 +509,7 @@ function buildSnapshotFromDocument(
   let pageHint: PageKind = "unknown";
   if (isSearchUrl) {
     pageHint = "listing";
-  } else if (hasDetailJsonLd && paginationControls.length === 0) {
+  } else if (hasDetailJsonLd) {
     pageHint = "detail";
   } else if (pathLower === "/" || pathLower === "" || pathLower.endsWith("/index.html")) {
     pageHint = candidateLinks.length >= 6 ? "listing" : "home";

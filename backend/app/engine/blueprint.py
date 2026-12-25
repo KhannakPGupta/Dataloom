@@ -203,7 +203,7 @@ def _parse_page_kv_and_sections(
             continue
 
         heading_match = re.match(r"^#{1,4}\s*(.+?)\s*$", line) or re.match(
-            r"^([A-Za-z][A-Za-z0-9 /\-]{1,35})\s*:\s*$", line
+            r"^([A-Za-z][A-Za-z0-9 /\-()#.&]{1,48})\s*:\s*$", line
         )
         if heading_match:
             current_section = heading_match.group(1).strip().lower()
@@ -269,6 +269,8 @@ def extract_record_with_blueprint(
     blueprint: SiteExtractionBlueprint,
     schema: DatasetSchema,
     snapshot: PageSnapshot,
+    *,
+    pre_verified: bool = False,
 ) -> tuple[ExtractionResult, float]:
     """
     Deterministically extract one record using the learned SiteExtractionBlueprint.
@@ -279,10 +281,11 @@ def extract_record_with_blueprint(
     primary_body = _strip_sidebar_recommendations(snapshot.main_text)
     primary_text = f"{snapshot.title}\n{primary_body}"
 
-    # Verify relevance against learned keywords (ignoring sidebars)
+    # Verify relevance against learned keywords (ignoring sidebars).
+    # If the URL was already relevance-verified on the listing page, require only >= 1 match.
     keywords = blueprint.relevance_keywords
     if keywords:
-        min_matches = max(1, min(len(keywords), 2 if len(keywords) >= 2 else 1))
+        min_matches = 1 if pre_verified else max(1, min(len(keywords), 2 if len(keywords) >= 2 else 1))
         score, matched = _keyword_match_score(primary_text, keywords)
         if score < min_matches:
             return (

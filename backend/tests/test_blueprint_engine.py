@@ -343,3 +343,96 @@ def test_blueprint_outlier_page_falls_back_to_llm_cleanly() -> None:
     codes = {r["data"].get("product_code") for r in res["task"]["records"]}
     assert "OUTLIER-999" in codes
 
+
+def test_queued_detail_pages_with_review_pagers_extract_records_instead_of_listing_skip() -> None:
+    """Regression test for real e-commerce product pages (e.g. partsasap.com) that have
+    review pagers / many links so page_hint arrives as 'listing' — must still extract every record!
+    """
+    counter_llm = _CountingLLMClient()
+    app = create_app(Settings(_env_file=None, llm_provider="mock"), llm_client=counter_llm)
+    client = TestClient(app)
+
+    domain = "partsasap.example"
+    start_url = f"https://{domain}/catalogsearch/result/?q=hydraulic+hose"
+
+    product_links = [
+        {
+            "handle": f"h-{i}",
+            "text": f"Hydraulic Hose {i * 12}in x 1/2in NPT",
+            "href": f"https://{domain}/hydraulic-hose-{i}.html",
+            "snippet": f"${25 + i}.99 - Hydraulic Hose",
+            "section": "main",
+        }
+        for i in range(1, 16)
+    ]
+
+    # Every product detail page intentionally mimics Magento: page_hint="listing" + review pager + 20 links!
+    detail_pages = {
+        f"https://{domain}/hydraulic-hose-{i}.html": {
+            "url": f"https://{domain}/hydraulic-hose-{i}.html",
+            "domain": domain,
+            "title": f"Hydraulic Hose {i * 12}in x 1/2in NPT | PartsASAP",
+            "page_hint": "listing",  # Mimics misclassified Magento product page!
+            "pagination_controls": [
+                {"handle": "rev-next", "text": "Next", "href": f"https://{domain}/hydraulic-hose-{i}.html#reviews", "section": "main"}
+            ],
+            "candidate_links": [
+                {"handle": f"rel-{j}", "text": f"Unrelated Tractor Part {j}", "href": f"https://{domain}/part-{j}.html", "section": "main"}
+                for j in range(20)
+            ],
+            "structured_blocks": [
+                {"ASAP Item No.#": f"1182{i:02d}"},
+                {"Hose": "1/2\""},
+                {"PSI": "4000"},
+                {"Overall Length": f"{i * 12}\""},
+            ],
+            "main_text": (
+                f"Hydraulic Hose {i * 12}in x 1/2in NPT\n"
+                f"ASAP Item No.#: 1182{i:02d}\n"
+                f"Price: ${25 + i}.99\n"
+                f"• Hose: 1/2\"\n"
+                f"• PSI: 4000\n"
+                f"• Overall Length: {i * 12}\"\n"
+            ),
+        }
+        for i in range(1, 16)
+    }
+
+    plan = client.post(
+        "/api/v1/research/plan",
+        json={
+            "objective": "Find all hydraulic hoses and collect product names, ASAP item numbers, PSI, overall length, and prices.",
+            "initial_page": {
+                "url": start_url,
+                "domain": domain,
+                "title": "Search results for hydraulic hose",
+                "page_hint": "listing",
+                "candidate_links": product_links,
+            },
+            "supports_batch": True,
+            "batch_size": 6,
+        },
+    ).json()
+    task_id = plan["id"]
+
+    step_data = client.post(f"/api/v1/research/{task_id}/start").json()
+    while step_data["next_action"]["action_type"] not in ("finish", "pause_for_user"):
+        action = step_data["next_action"]
+        if action["action_type"] == "batch_navigate":
+            step_data = client.post(
+                f"/api/v1/research/{task_id}/step-batch",
+                json={"items": [{"page": detail_pages[u]} for u in action["batch_urls"]]},
+            ).json()
+        else:
+            step_data = client.post(
+                f"/api/v1/research/{task_id}/step",
+                json={"page": detail_pages[action["target_url"]]},
+            ).json()
+
+    final_task = step_data["task"]
+    assert final_task["status"] == "completed"
+    # ALL 15 hydraulic hoses extracted (NOT 1 record + 300 skipped links!)
+    assert len(final_task["records"]) == 15
+    assert final_task["stats"]["pages_skipped"] == 0
+    assert counter_llm.total_calls <= 4
+
