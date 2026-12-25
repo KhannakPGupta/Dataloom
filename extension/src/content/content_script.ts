@@ -59,25 +59,46 @@ function classifySection(el: Element, doc: Document): InteractiveElement["sectio
 }
 
 function detectBlocker(doc: Document, isLiveDoc: boolean): BlockerType {
-  const bodyText = ((isLiveDoc ? doc.body?.innerText : doc.body?.textContent) || "")
-    .slice(0, 4000)
-    .toLowerCase();
+  const titleLower = (doc.title || "").toLowerCase();
+  const fullBody = (isLiveDoc ? doc.body?.innerText : doc.body?.textContent) || "";
+  const bodyText = fullBody.slice(0, 4000).toLowerCase();
+  const hasSubstantialContent = fullBody.trim().length >= 1200;
 
-  const hasCaptchaFrame = Boolean(
-    doc.querySelector(
-      'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare"], .g-recaptcha, .h-captcha, .cf-turnstile'
+  const isChallengeTitle =
+    /\b(just a moment|attention required|verify you are human|access denied|robot check|security check)\b/i.test(
+      titleLower
+    );
+
+  // Many normal e-commerce pages (e.g. Magento/Shopify) include hidden or footer
+  // reCAPTCHA widgets for "Write a Review" / newsletter forms. Only treat a CAPTCHA
+  // widget as a page blocker when the page is actually a challenge interstitial
+  // (challenge title or thin/gated body), NOT a full public product/listing page.
+  const captchaEls = Array.from(
+    doc.querySelectorAll(
+      'iframe[src*="challenges.cloudflare"], .cf-turnstile, iframe[src*="hcaptcha"], .h-captcha, iframe[src*="recaptcha"], .g-recaptcha'
     )
   );
-  if (
-    hasCaptchaFrame ||
-    /\b(verify you are human|complete the captcha|are you a robot|just a moment\.\.\.)\b/i.test(
+  const hasVisibleCaptcha = captchaEls.some((el) => {
+    if (el.closest("footer, form[action*='review' i], form[action*='newsletter' i], form[action*='contact' i]")) {
+      return false;
+    }
+    return isVisibleInLiveDoc(el, isLiveDoc);
+  });
+
+  const hasChallengePhrase =
+    /\b(verify you are human|complete the captcha|are you a robot|just a moment\.\.\.|checking your browser before accessing)\b/i.test(
       bodyText
-    )
+    );
+
+  if (
+    isChallengeTitle ||
+    (hasChallengePhrase && !hasSubstantialContent) ||
+    (hasVisibleCaptcha && !hasSubstantialContent)
   ) {
     return "captcha";
   }
 
-  if (/\b(429 too many requests|rate limit exceeded|slow down)\b/i.test(bodyText)) {
+  if (/\b(429 too many requests|rate limit exceeded|slow down)\b/i.test(bodyText) && !hasSubstantialContent) {
     return "rate_limit";
   }
 
@@ -91,7 +112,8 @@ function detectBlocker(doc: Document, isLiveDoc: boolean): BlockerType {
   if (
     /\b(subscribe to continue reading|unlock this article|members-only content|paywall)\b/i.test(
       bodyText
-    )
+    ) &&
+    !hasSubstantialContent
   ) {
     return "paywall";
   }
