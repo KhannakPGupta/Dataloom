@@ -656,6 +656,13 @@ def _extract_requested_columns(objective: str, target_entity: str) -> list[Colum
 
 
 def _ensure_source_url_column(schema: DatasetSchema) -> None:
+    # Align column sheet_names to primary_sheet when no distinct related sheets exist
+    # so Gemini's custom primary_sheet name never splits or hides rows during Excel export.
+    if not schema.related_sheets:
+        primary = schema.primary_sheet or "Results"
+        for col in schema.columns:
+            col.sheet_name = primary
+
     if not any(c.key == "source_url" or c.type == "url" for c in schema.columns):
         schema.columns.append(
             ColumnSchema(

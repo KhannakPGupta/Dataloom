@@ -383,9 +383,33 @@ function buildSnapshotFromDocument(
       }
     });
 
-  // 2. Links categorized into nav, pagination, and content candidates
-  const seenHrefs = new Set<string>();
-  doc.querySelectorAll("a[href]").forEach((el) => {
+  // 2. Links categorized into nav, pagination, and content candidates.
+  // Scan primary content containers first so mega-menu dropdowns never crowd out product cards!
+  const seenNavHrefs = new Set<string>();
+  const candidateByHref = new Map<string, InteractiveElement>();
+  const primaryContainers = Array.from(
+    doc.querySelectorAll(
+      'main, [role="main"], #maincontent, .products, .product-list, .product-grid, .search-results, article'
+    )
+  );
+  const orderedAnchors: Element[] = [];
+  const anchorSeen = new Set<Element>();
+  for (const container of primaryContainers) {
+    container.querySelectorAll("a[href]").forEach((a) => {
+      if (!anchorSeen.has(a)) {
+        anchorSeen.add(a);
+        orderedAnchors.push(a);
+      }
+    });
+  }
+  doc.querySelectorAll("a[href]").forEach((a) => {
+    if (!anchorSeen.has(a)) {
+      anchorSeen.add(a);
+      orderedAnchors.push(a);
+    }
+  });
+
+  orderedAnchors.forEach((el) => {
     if (!isVisibleInLiveDoc(el, isLiveDoc)) return;
     const rawHref = el.getAttribute("href") || "";
     const href = resolveHref(rawHref, pageUrl);
@@ -396,9 +420,10 @@ function buildSnapshotFromDocument(
     )
       .replace(/\s+/g, " ")
       .trim();
-    const aria = el.getAttribute("aria-label") || "";
-    const combinedLabel = `${text} ${aria}`.trim();
-    if (!combinedLabel && !el.querySelector("img[alt]")) return;
+    const aria = (el.getAttribute("aria-label") || "").trim();
+    const imgAlt = (el.querySelector("img[alt]")?.getAttribute("alt") || "").trim();
+    const combinedLabel = `${text} ${aria}`.trim() || imgAlt;
+    if (!combinedLabel) return;
 
     const section = classifySection(el, doc);
     const rel = (el.getAttribute("rel") || "").toLowerCase();
@@ -428,30 +453,53 @@ function buildSnapshotFromDocument(
       return;
     }
 
-    if (seenHrefs.has(href)) return;
-    seenHrefs.add(href);
-
-    if ((section === "nav" || section === "header") && navigationLinks.length < 30) {
-      navigationLinks.push({
-        handle: assignHandle(el, counter, isLiveDoc),
-        tag: "a",
-        role: "navigation",
-        text: combinedLabel.slice(0, 100),
-        href,
-        section,
-        snippet: "",
-      });
+    if (section === "nav" || section === "header") {
+      if (!seenNavHrefs.has(href) && navigationLinks.length < 30) {
+        seenNavHrefs.add(href);
+        navigationLinks.push({
+          handle: assignHandle(el, counter, isLiveDoc),
+          tag: "a",
+          role: "navigation",
+          text: combinedLabel.slice(0, 100),
+          href,
+          section,
+          snippet: "",
+        });
+      }
       return;
     }
 
-    if (candidateLinks.length < 150 && combinedLabel.length >= 2) {
-      const card = el.closest("article, li, .card, .product, .item, tr, div");
-      const cardSnippet = (card?.textContent || "")
-        .replace(/\s+/g, " ")
-        .trim()
-        .slice(0, 280);
+    if (combinedLabel.length < 2) return;
 
-      candidateLinks.push({
+    const card = el.closest("article, li, .card, .product, .product-item, .item, tr, div");
+    const cardSnippet = (card?.textContent || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 280);
+
+    const existing = candidateByHref.get(href);
+    if (existing) {
+      // Upgrade generic image/button text ("View Details") when the richer title link for the same URL appears
+      const isGeneric = /^(view details?|details?|learn more|shop now|buy now)$/i.test(
+        existing.text
+      );
+      const incomingIsGeneric = /^(view details?|details?|learn more|shop now|buy now)$/i.test(
+        combinedLabel
+      );
+      if (
+        (isGeneric && !incomingIsGeneric) ||
+        (!incomingIsGeneric && combinedLabel.length > existing.text.length)
+      ) {
+        existing.text = combinedLabel.slice(0, 160);
+      }
+      if (cardSnippet.length > existing.snippet.length) {
+        existing.snippet = cardSnippet;
+      }
+      return;
+    }
+
+    if (candidateLinks.length < 240) {
+      const entry: InteractiveElement = {
         handle: assignHandle(el, counter, isLiveDoc),
         tag: "a",
         role: "link",
@@ -459,7 +507,9 @@ function buildSnapshotFromDocument(
         href,
         section,
         snippet: cardSnippet,
-      });
+      };
+      candidateByHref.set(href, entry);
+      candidateLinks.push(entry);
     }
   });
 

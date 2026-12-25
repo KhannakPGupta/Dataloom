@@ -185,12 +185,15 @@ def _build_xlsx_streaming(
             title = sanitize_sheet_title(f"{title[:27]}_2")
         used_titles.add(title)
 
-        sheet_records = [
-            rec
-            for rec in unique_records
-            if sanitize_sheet_title(rec.sheet_name or schema.primary_sheet) == title
-            or (raw_sheet_name == schema.primary_sheet and not rec.sheet_name)
-        ]
+        if len(sheet_groups) == 1:
+            sheet_records = unique_records
+        else:
+            sheet_records = [
+                rec
+                for rec in unique_records
+                if sanitize_sheet_title(rec.sheet_name or schema.primary_sheet) == title
+                or (raw_sheet_name == schema.primary_sheet and not rec.sheet_name)
+            ]
 
         ws = wb.create_sheet(title=title)
         ws.freeze_panes = "A2"
@@ -310,12 +313,15 @@ def build_xlsx_bytes(
             cell.border = _THIN_BORDER
 
         # 2. Data rows for this sheet
-        sheet_records = [
-            rec
-            for rec in unique_records
-            if sanitize_sheet_title(rec.sheet_name or schema.primary_sheet) == title
-            or (raw_sheet_name == schema.primary_sheet and not rec.sheet_name)
-        ]
+        if len(sheet_groups) == 1:
+            sheet_records = unique_records
+        else:
+            sheet_records = [
+                rec
+                for rec in unique_records
+                if sanitize_sheet_title(rec.sheet_name or schema.primary_sheet) == title
+                or (raw_sheet_name == schema.primary_sheet and not rec.sheet_name)
+            ]
 
         for row_offset, rec in enumerate(sheet_records, start=2):
             max_lines = 1

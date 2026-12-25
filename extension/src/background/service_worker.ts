@@ -267,8 +267,8 @@ async function runResearchLoop(
           const loadPromise =
             currentAction.action_type === "scroll" ||
             currentAction.action_type === "paginate"
-              ? sleep(500)
-              : waitForTabComplete(tabId, 3000);
+              ? sleep(700)
+              : waitForTabComplete(tabId, 10000);
 
           const execRes = (await chrome.tabs.sendMessage(tabId, {
             type: "CONTENT_EXECUTE_ACTION",
@@ -291,7 +291,7 @@ async function runResearchLoop(
           } else {
             await loadPromise;
           }
-          await sleep(200);
+          await sleep(currentAction.action_type === "search" ? 700 : 250);
         }
       } catch (navErr) {
         pageError = navErr instanceof Error ? navErr.message : "Navigation error.";

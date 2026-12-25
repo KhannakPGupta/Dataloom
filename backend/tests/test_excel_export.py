@@ -309,3 +309,38 @@ def test_streaming_xlsx_handles_2000_rows_fast_with_hyperlinks_and_filters() -> 
     assert ws.cell(row=2001, column=2).value == "PART-02000"
     wb.close()
 
+
+def test_excel_export_still_includes_rows_when_primary_sheet_differs_from_default_column_sheet() -> None:
+    """Regression test: Gemini may set primary_sheet='Hydraulic Hoses' while columns default to 'Results'."""
+    schema = DatasetSchema(
+        dataset_name="Hydraulic Hoses",
+        primary_sheet="Hydraulic Hoses",
+        columns=[
+            # Notice sheet_name defaults to "Results" even though primary_sheet is "Hydraulic Hoses"!
+            ColumnSchema(key="product_name", label="Product Name", type="text"),
+            ColumnSchema(key="price", label="Price", type="currency"),
+            ColumnSchema(key="source_url", label="Source URL", type="url"),
+        ],
+    )
+    records = [
+        ExtractedRecord(
+            id="r1",
+            sheet_name="Hydraulic Hoses",
+            entity_key="name:hose-1",
+            data={
+                "product_name": "Hydraulic Hose 96in",
+                "price": "$38.99",
+                "source_url": "https://partsasap.com/hose-96",
+            },
+            source_urls=["https://partsasap.com/hose-96"],
+        )
+    ]
+
+    xlsx_bytes = build_xlsx_bytes(schema=schema, records=records)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.worksheets[0]
+    assert ws.max_row == 2  # Header + 1 data row (NOT header-only!)
+    assert ws.cell(row=2, column=1).value == "Hydraulic Hose 96in"
+    assert ws.cell(row=2, column=2).value == "$38.99"
+    wb.close()
+
