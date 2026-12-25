@@ -1,5 +1,12 @@
 import { useState } from "react";
-import { Download, FileSpreadsheet, Trash2, Check, Edit3 } from "lucide-react";
+import {
+  Download,
+  Trash2,
+  Check,
+  Edit3,
+  ChevronDown,
+  ChevronUp,
+} from "lucide-react";
 import type { ExportFormat, TaskSessionState } from "../../shared/types";
 
 const MAX_PREVIEW_ROWS = 100;
@@ -30,8 +37,9 @@ export function ResultsExportView({
     .trim()
     .replace(/\s+/g, "_");
 
-  const [filename, setFilename] = useState(defaultName || "Dataloom_Research");
+  const [filename, setFilename] = useState(defaultName || "Dataloom_Export");
   const [autoForget, setAutoForget] = useState(true);
+  const [showTable, setShowTable] = useState(false);
   const [exporting, setExporting] = useState<ExportFormat | null>(null);
   const [downloadStatus, setDownloadStatus] = useState<string | null>(null);
   const [editingCell, setEditingCell] = useState<{
@@ -46,9 +54,7 @@ export function ResultsExportView({
     try {
       await onDownload(fmt, filename, autoForget);
       if (!autoForget) {
-        setDownloadStatus(
-          `Downloaded ${filename}.${fmt} directly to your computer. Zero data is stored online.`
-        );
+        setDownloadStatus(`Saved ${filename}.${fmt} directly to your computer.`);
       }
     } catch (err) {
       setDownloadStatus(err instanceof Error ? err.message : "Export failed.");
@@ -69,117 +75,117 @@ export function ResultsExportView({
 
   return (
     <div className="space-y-3">
-      <div className="ext-card p-3 space-y-2.5">
-        <div className="flex items-center gap-1.5 border-b border-[#E3DCCB] pb-1.5">
-          <FileSpreadsheet className="w-4 h-4 text-[#264E36]" />
-          <h3 className="font-mono-atlas text-[11px] font-bold text-[#1F2421] uppercase tracking-wider">
-            Download Spreadsheet ({task.records.length.toLocaleString()} records)
-          </h3>
-        </div>
-
-        <div>
-          <label className="block font-mono-atlas text-[10px] uppercase text-[#6E685C] mb-1">
-            File Name
-          </label>
+      {/* Clean Download Card */}
+      <div className="silk-card p-4 space-y-3">
+        <div className="flex items-center rounded-xl px-3 py-2 bg-[#F7EFE7] border border-[#E5D4C3]">
           <input
             type="text"
             value={filename}
             onChange={(e) => setFilename(e.target.value)}
             placeholder="Dataloom_Export"
-            className="ext-input w-full px-2.5 py-1.5 text-xs font-mono-atlas"
+            className="flex-1 min-w-0 bg-transparent text-xs font-medium text-[#261C17] outline-none"
           />
+          <span className="text-xs font-semibold text-[#A64B2A] pl-2">.xlsx</span>
         </div>
 
-        <label className="flex items-start gap-2 text-[11px] text-[#3B3F39] cursor-pointer">
+        <label className="flex items-center gap-2 text-[11px] text-[#6E5446] cursor-pointer select-none">
           <input
             type="checkbox"
             checked={autoForget}
             onChange={(e) => setAutoForget(e.target.checked)}
-            className="mt-0.5 accent-[#264E36]"
+            className="accent-[#A64B2A] rounded"
           />
-          <span>
-            Auto-forget prompt &amp; extracted data immediately after download (zero storage)
-          </span>
+          <span>Clear data immediately after download</span>
         </label>
 
-        <div className="grid grid-cols-2 gap-1.5 font-mono-atlas">
-          <button
-            type="button"
-            disabled={exporting !== null || task.records.length === 0}
-            onClick={() => triggerExport("xlsx")}
-            className="ext-btn col-span-2 inline-flex items-center justify-center gap-1.5 text-xs font-semibold uppercase py-2"
-          >
-            <Download className="w-3.5 h-3.5" />
-            {exporting === "xlsx" ? "Generating Excel..." : "Download Excel (.xlsx)"}
-          </button>
-          <button
-            type="button"
-            disabled={exporting !== null || task.records.length === 0}
-            onClick={() => triggerExport("csv")}
-            className="border border-[#1F2421] bg-[#FFFDF8] hover:bg-[#EFE8D8] disabled:opacity-45 text-[#1F2421] text-[11px] font-semibold uppercase py-1.5"
-          >
-            {exporting === "csv" ? "..." : "Export CSV"}
-          </button>
-          <button
-            type="button"
-            disabled={exporting !== null || task.records.length === 0}
-            onClick={() => triggerExport("json")}
-            className="border border-[#1F2421] bg-[#FFFDF8] hover:bg-[#EFE8D8] disabled:opacity-45 text-[#1F2421] text-[11px] font-semibold uppercase py-1.5"
-          >
-            {exporting === "json" ? "..." : "Export JSON"}
-          </button>
+        <button
+          type="button"
+          disabled={exporting !== null || task.records.length === 0}
+          onClick={() => triggerExport("xlsx")}
+          className="silk-btn w-full inline-flex items-center justify-center gap-2 text-xs font-semibold py-2.5"
+        >
+          <Download className="w-3.5 h-3.5" />
+          {exporting === "xlsx"
+            ? "Preparing Excel…"
+            : `Download Excel (${task.records.length.toLocaleString()} rows)`}
+        </button>
+
+        <div className="flex items-center justify-between text-[11px] text-[#7A6052] pt-0.5">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              disabled={exporting !== null || task.records.length === 0}
+              onClick={() => triggerExport("csv")}
+              className="hover:text-[#A64B2A] disabled:opacity-40 transition"
+            >
+              {exporting === "csv" ? "Exporting…" : "Export CSV"}
+            </button>
+            <span className="text-[#D4BEA9]">·</span>
+            <button
+              type="button"
+              disabled={exporting !== null || task.records.length === 0}
+              onClick={() => triggerExport("json")}
+              className="hover:text-[#A64B2A] disabled:opacity-40 transition"
+            >
+              {exporting === "json" ? "Exporting…" : "Export JSON"}
+            </button>
+          </div>
+
+          {task.records.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowTable((v) => !v)}
+              className="inline-flex items-center gap-0.5 font-medium text-[#261C17] hover:text-[#A64B2A] transition"
+            >
+              {showTable ? "Hide table" : "Preview rows"}
+              {showTable ? (
+                <ChevronUp className="w-3 h-3" />
+              ) : (
+                <ChevronDown className="w-3 h-3" />
+              )}
+            </button>
+          )}
         </div>
 
         {downloadStatus && (
-          <div className="bg-[#264E36]/10 border border-[#264E36]/30 px-2.5 py-1.5 text-[11px] text-[#1E3E2B]">
+          <div className="rounded-xl bg-[#2E7D54]/10 border border-[#2E7D54]/25 px-3 py-2 text-[11px] text-[#1E5638]">
             {downloadStatus}
           </div>
         )}
       </div>
 
-      {/* Live Records Preview & Inline Edit (capped at 100 rows in UI for 10,000-row smoothness) */}
-      <div className="ext-card p-3 space-y-2">
-        <div className="flex items-center justify-between">
-          <h3 className="font-mono-atlas text-[11px] font-bold text-[#1F2421] uppercase tracking-wider">
-            Collected Records
-          </h3>
-          <span className="font-mono-atlas text-[10px] text-[#6E685C]">
-            {isTruncatedPreview
-              ? `First ${MAX_PREVIEW_ROWS} of ${task.records.length.toLocaleString()}`
-              : "Click cell to edit"}
-          </span>
-        </div>
-
-        {isTruncatedPreview && (
-          <div className="bg-[#FAF6EC] border border-[#D4CBB7] px-2 py-1 font-mono-atlas text-[10px] text-[#4A4E47]">
-            Preview shows the first {MAX_PREVIEW_ROWS} rows to keep Chrome fast. All{" "}
-            <strong>{task.records.length.toLocaleString()}</strong> rows are included in your Excel file.
+      {/* Expandable Preview & Inline Edit Table */}
+      {showTable && task.records.length > 0 && (
+        <div className="silk-card p-3.5 space-y-2">
+          <div className="flex items-center justify-between text-[11px] text-[#7A6052]">
+            <span className="font-medium text-[#261C17]">
+              Collected Rows ({task.records.length.toLocaleString()})
+            </span>
+            <span>
+              {isTruncatedPreview
+                ? `Showing first ${MAX_PREVIEW_ROWS}`
+                : "Click cell to edit"}
+            </span>
           </div>
-        )}
 
-        {task.records.length === 0 ? (
-          <p className="text-xs text-[#6E685C] py-4 text-center">
-            No matching records extracted yet.
-          </p>
-        ) : (
-          <div className="overflow-x-auto max-h-64 overflow-y-auto border border-[#1F2421]">
-            <table className="w-full text-[11px] font-mono-atlas border-collapse">
-              <thead className="bg-[#1F2421] text-[#FFFDF8] sticky top-0">
+          <div className="overflow-x-auto max-h-60 overflow-y-auto rounded-xl border border-[#E5D4C3] bg-white/90">
+            <table className="w-full text-[11px] border-collapse">
+              <thead className="bg-[#F4E8DC] text-[#4A382E] sticky top-0">
                 <tr>
                   {visibleCols.map((col) => (
                     <th
                       key={col.key}
-                      className="text-left font-semibold px-2 py-1.5 whitespace-nowrap"
+                      className="text-left font-semibold px-2.5 py-2 whitespace-nowrap border-b border-[#E5D4C3]"
                     >
                       {col.label}
                     </th>
                   ))}
-                  <th className="w-7" />
+                  <th className="w-7 border-b border-[#E5D4C3]" />
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E3DCCB]">
+              <tbody className="divide-y divide-[#F0E4D8]">
                 {previewRecords.map((rec) => (
-                  <tr key={rec.id} className="hover:bg-[#F6F1E6]">
+                  <tr key={rec.id} className="hover:bg-[#FBF7F2]">
                     {visibleCols.map((col) => {
                       const val = rec.data[col.key];
                       const displayVal = Array.isArray(val)
@@ -195,7 +201,7 @@ export function ResultsExportView({
                       return (
                         <td
                           key={col.key}
-                          className="px-2 py-1.5 max-w-[140px] truncate align-top"
+                          className="px-2.5 py-1.5 max-w-[140px] truncate align-top"
                           title={displayVal || "Unavailable"}
                         >
                           {isEditing ? (
@@ -210,12 +216,12 @@ export function ResultsExportView({
                                   if (e.key === "Enter") void commitEdit();
                                   if (e.key === "Escape") setEditingCell(null);
                                 }}
-                                className="ext-input w-24 px-1 py-0.5 text-[11px]"
+                                className="silk-input w-24 px-1.5 py-0.5 text-[11px]"
                               />
                               <button
                                 type="button"
                                 onClick={() => void commitEdit()}
-                                className="text-[#264E36]"
+                                className="text-[#2E7D54]"
                               >
                                 <Check className="w-3 h-3" />
                               </button>
@@ -235,26 +241,26 @@ export function ResultsExportView({
                               <span
                                 className={
                                   displayVal
-                                    ? "text-[#1F2421] truncate"
-                                    : "text-[#8A8374] italic"
+                                    ? "text-[#261C17] truncate"
+                                    : "text-[#B0998A] italic"
                                 }
                               >
-                                {displayVal || "Unavailable"}
+                                {displayVal || "—"}
                               </span>
-                              <Edit3 className="w-2.5 h-2.5 text-[#9C9484] opacity-0 group-hover:opacity-100 shrink-0" />
+                              <Edit3 className="w-2.5 h-2.5 text-[#B89B8B] opacity-0 group-hover:opacity-100 shrink-0" />
                             </button>
                           )}
                         </td>
                       );
                     })}
-                    <td className="px-1 py-1.5 text-center">
+                    <td className="px-1.5 py-1.5 text-center">
                       <button
                         type="button"
                         onClick={() => void onDeleteRecord(rec.id)}
                         title="Remove row"
-                        className="text-[#6E685C] hover:text-[#9E3329]"
+                        className="text-[#9A7E6E] hover:text-[#B84237]"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-3 h-3" />
                       </button>
                     </td>
                   </tr>
@@ -262,8 +268,8 @@ export function ResultsExportView({
               </tbody>
             </table>
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

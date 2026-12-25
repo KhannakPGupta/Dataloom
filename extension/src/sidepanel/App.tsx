@@ -1,13 +1,12 @@
 import { useEffect, useState } from "react";
 import {
-  Globe,
   RefreshCw,
-  Compass,
-  PlusCircle,
   Settings,
   X,
   KeyRound,
   Check,
+  Sparkles,
+  RotateCcw,
 } from "lucide-react";
 import {
   api,
@@ -24,6 +23,7 @@ import type {
   PageSnapshot,
   TaskSessionState,
 } from "../shared/types";
+import { DataloomLogo } from "./components/DataloomLogo";
 import { PlanPreview } from "./components/PlanPreview";
 import { ProgressView } from "./components/ProgressView";
 import { ResultsExportView } from "./components/ResultsExportView";
@@ -297,8 +297,6 @@ export function App() {
     if (!task) return;
     const recordCount = task.records.length;
 
-    // Fetch raw binary bytes directly in the Side Panel and download via Blob URL
-    // (avoids base64 memory limits on 1,000-10,000+ row multi-MB Excel workbooks).
     const result = await api.fetchExportBytes(task.id, format, filename, autoForget);
     const blob = new Blob([result.bytes], { type: result.contentType });
     const blobUrl = URL.createObjectURL(blob);
@@ -325,7 +323,7 @@ export function App() {
       setObjective("");
       setError(null);
       setForgetNotice(
-        `Downloaded ${result.filename} (${recordCount.toLocaleString()} rows) and wiped all prompt & session data from memory.`
+        `Saved ${result.filename} (${recordCount.toLocaleString()} rows) and cleared all session data.`
       );
     }
   }
@@ -346,6 +344,12 @@ export function App() {
 
   async function handleForgetAndReset() {
     if (task) {
+      await chrome.runtime
+        .sendMessage({
+          type: "STOP_RESEARCH_LOOP",
+          taskId: task.id,
+        } satisfies ExtensionMessage)
+        .catch(() => undefined);
       await api.clearTask(task.id).catch(() => undefined);
     }
     setTask(null);
@@ -355,52 +359,62 @@ export function App() {
 
   if (booting) {
     return (
-      <div className="min-h-screen flex items-center justify-center font-folio italic text-xs text-[#6E685C]">
-        Loading Dataloom...
+      <div className="min-h-screen linen-weave flex flex-col items-center justify-center gap-3">
+        <DataloomLogo className="w-9 h-9" />
+        <span className="font-serif-silk text-xs text-[#7A6052]">Loading Dataloom…</span>
       </div>
     );
   }
 
-  const aiBadgeText = userGeminiKey
-    ? "OWN KEY"
-    : health
-    ? health.mock_mode
-      ? "MOCK MODE"
-      : "GEMINI LIVE"
-    : "OFFLINE";
-
-  const aiBadgeTone = userGeminiKey
-    ? "bg-[#264E36]/12 text-[#264E36] border-[#264E36]/35"
+  const statusDotColor = userGeminiKey
+    ? "#2E7D54"
     : !health
-    ? "bg-[#9E3329]/10 text-[#9E3329] border-[#9E3329]/35"
+    ? "#B84237"
     : health.mock_mode
-    ? "bg-[#B56E2B]/12 text-[#8E521C] border-[#B56E2B]/35"
-    : "bg-[#264E36]/12 text-[#264E36] border-[#264E36]/35";
+    ? "#C97954"
+    : "#2E7D54";
+
+  const statusTitle = userGeminiKey
+    ? "Using your Gemini API key"
+    : !health
+    ? "Backend unreachable"
+    : health.mock_mode
+    ? "Dev Mock Mode"
+    : "Gemini Live";
 
   return (
-    <div className="min-h-screen bg-[#F6F1E6] flex flex-col">
-      {/* Unified Parchment & Ink Header */}
-      <header className="bg-[#FFFDF8] border-b-2 border-[#1F2421] px-3.5 py-2.5 flex items-center justify-between">
-        <div>
-          <div className="font-folio text-lg font-bold text-[#1F2421] leading-none">
+    <div className="min-h-screen linen-weave flex flex-col text-[#261C17]">
+      {/* Unified Terracotta Silk Header */}
+      <header className="px-4 pt-3.5 pb-3 flex items-center justify-between border-b border-[#A64B2A]/12">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <DataloomLogo className="w-6 h-6 shrink-0 drop-shadow-sm" />
+          <span className="font-serif-silk text-[17px] font-medium tracking-tight text-[#261C17]">
             Dataloom
-          </div>
-          <div className="font-mono-atlas text-[10px] text-[#6E685C] mt-0.5">
-            Zero-Storage Research Agent
-          </div>
+          </span>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <span
-            className={`font-mono-atlas text-[10px] font-semibold px-2 py-0.5 border ${aiBadgeTone}`}
+        <div className="flex items-center gap-1.5 min-w-0">
+          <button
+            type="button"
+            onClick={refreshActiveTab}
+            title={`${activeTab ? activeTab.domain : "No webpage"} · ${statusTitle} (click to refresh)`}
+            className="silk-pill inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-[#5C463A] hover:bg-white/90 max-w-[165px] transition"
           >
-            {aiBadgeText}
-          </span>
+            <span
+              className="w-1.5 h-1.5 rounded-full shrink-0"
+              style={{ backgroundColor: statusDotColor }}
+            />
+            <span className="truncate">
+              {activeTab ? activeTab.domain : "Open a site"}
+            </span>
+            <RefreshCw className="w-2.5 h-2.5 text-[#9A7E6E] shrink-0" />
+          </button>
+
           <button
             type="button"
             onClick={() => setShowSettings((prev) => !prev)}
-            title="Settings (Backend URL & Optional Gemini Key)"
-            className="p-1 text-[#6E685C] hover:text-[#1F2421]"
+            title="Settings"
+            className="p-1.5 rounded-xl text-[#7A6052] hover:text-[#261C17] hover:bg-white/60 transition"
           >
             {showSettings ? (
               <X className="w-4 h-4" />
@@ -411,23 +425,19 @@ export function App() {
         </div>
       </header>
 
-      {/* Optional Settings Drawer (Backend URL + Optional BYOK Gemini Key) */}
+      {/* Collapsible Settings Drawer */}
       {showSettings && (
         <form
           onSubmit={handleSaveSettings}
-          className="bg-[#FFFDF8] border-b border-[#1F2421] px-3.5 py-3 space-y-2.5"
+          className="mx-4 mt-3 silk-card p-3.5 space-y-3"
         >
           <div className="flex items-center justify-between">
-            <span className="font-mono-atlas text-[11px] font-bold uppercase text-[#1F2421]">
-              Extension Settings
-            </span>
-            <span className="font-mono-atlas text-[10px] text-[#6E685C]">
-              Stored locally only
-            </span>
+            <span className="text-xs font-semibold text-[#261C17]">Settings</span>
+            <span className="text-[11px] text-[#7A6052]">{statusTitle}</span>
           </div>
 
-          <div>
-            <label className="block font-mono-atlas text-[10px] uppercase text-[#6E685C] mb-1">
+          <div className="space-y-1">
+            <label className="block text-[11px] font-medium text-[#6E5446]">
               Backend URL
             </label>
             <input
@@ -436,39 +446,38 @@ export function App() {
               value={apiUrl}
               onChange={(e) => setApiUrl(e.target.value)}
               placeholder={DEFAULT_API_BASE_URL}
-              className="ext-input w-full px-2.5 py-1.5 text-xs font-mono-atlas"
+              className="silk-input w-full px-3 py-1.5 text-xs font-mono-silk"
             />
           </div>
 
-          <div>
-            <label className="flex items-center gap-1 font-mono-atlas text-[10px] uppercase text-[#6E685C] mb-1">
-              <KeyRound className="w-3 h-3 text-[#264E36]" />
-              Optional: Your Own Gemini API Key
+          <div className="space-y-1">
+            <label className="flex items-center gap-1.5 text-[11px] font-medium text-[#6E5446]">
+              <KeyRound className="w-3 h-3 text-[#A64B2A]" />
+              Your Own Gemini API Key (optional)
             </label>
             <input
               type="password"
               value={userGeminiKey}
               onChange={(e) => setUserGeminiKey(e.target.value)}
               placeholder="Leave blank to use shared free quota"
-              className="ext-input w-full px-2.5 py-1.5 text-xs font-mono-atlas"
+              className="silk-input w-full px-3 py-1.5 text-xs font-mono-silk"
             />
-            <p className="text-[10px] text-[#6E685C] mt-1">
-              Not required. Paste a free key from{" "}
+            <p className="text-[11px] text-[#856B5C]">
+              Only needed if shared quota is busy ·{" "}
               <a
                 href="https://aistudio.google.com/apikey"
                 target="_blank"
                 rel="noreferrer"
-                className="underline text-[#264E36]"
+                className="underline text-[#A64B2A]"
               >
-                aistudio.google.com
-              </a>{" "}
-              only if shared quota is busy.
+                Get free key
+              </a>
             </p>
           </div>
 
           <button
             type="submit"
-            className="ext-btn w-full inline-flex items-center justify-center gap-1.5 font-mono-atlas text-[11px] font-semibold uppercase py-1.5"
+            className="silk-btn w-full inline-flex items-center justify-center gap-1.5 text-xs font-semibold py-2"
           >
             {settingsSaved ? (
               <>
@@ -481,72 +490,71 @@ export function App() {
         </form>
       )}
 
-      {/* Active Website Strip */}
-      <div className="bg-[#FAF6EC] border-b border-[#C8BFA8] px-3.5 py-1.5 flex items-center justify-between font-mono-atlas text-[11px]">
-        <div className="flex items-center gap-1.5 min-w-0 text-[#1F2421]">
-          <Globe className="w-3.5 h-3.5 text-[#264E36] shrink-0" />
-          <span className="truncate font-semibold">
-            {activeTab ? activeTab.domain : "Open a website tab to research"}
-          </span>
-        </div>
-        <button
-          type="button"
-          onClick={refreshActiveTab}
-          title="Refresh active tab"
-          className="text-[#6E685C] hover:text-[#1F2421]"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-        </button>
-      </div>
-
-      {/* Main Content (Zero Login Gate — Opens Straight to Research Prompt) */}
-      <main className="flex-1 overflow-y-auto">
+      {/* Main Content */}
+      <main className="flex-1 flex flex-col overflow-y-auto">
         {!task ? (
-          <form onSubmit={handleCreatePlan} className="p-3 space-y-3">
-            {forgetNotice && (
-              <div className="bg-[#264E36]/10 border border-[#264E36]/35 px-3 py-2 text-xs text-[#1E3E2B]">
-                {forgetNotice}
-              </div>
-            )}
+          <form
+            onSubmit={handleCreatePlan}
+            className="flex-1 px-4 py-5 flex flex-col justify-between gap-5"
+          >
+            <div className="space-y-4">
+              {forgetNotice && (
+                <div className="rounded-2xl bg-[#2E7D54]/10 border border-[#2E7D54]/25 px-3.5 py-2.5 text-xs text-[#1E5638]">
+                  {forgetNotice}
+                </div>
+              )}
 
-            <div className="ext-card p-3 space-y-2.5">
-              <label className="block font-folio text-sm font-bold text-[#1F2421]">
-                What should Dataloom find on this website?
-              </label>
-              <textarea
-                rows={4}
-                required
-                value={objective}
-                onChange={(e) => setObjective(e.target.value)}
-                placeholder="Describe what you want to find and which details to collect into Excel..."
-                className="ext-input w-full p-2.5 text-xs"
-              />
+              <div className="space-y-1 pt-2">
+                <h1 className="font-serif-silk text-[21px] leading-snug text-[#261C17]">
+                  Gather scattered pages into one quiet sheet.
+                </h1>
+                <p className="text-xs text-[#7A6052]">
+                  Describe what you want to collect from this website.
+                </p>
+              </div>
+
+              <div className="silk-card p-3.5">
+                <textarea
+                  rows={5}
+                  required
+                  value={objective}
+                  onChange={(e) => setObjective(e.target.value)}
+                  placeholder="Describe what you want to find and which details to collect into Excel..."
+                  className="w-full bg-transparent text-xs leading-relaxed text-[#261C17] placeholder:text-[#A08677] resize-none outline-none"
+                />
+              </div>
+
+              {error && (
+                <div className="rounded-2xl border border-[#B84237]/30 bg-[#B84237]/8 px-3.5 py-2.5 text-xs text-[#922C23]">
+                  {error}
+                </div>
+              )}
             </div>
 
-            {error && (
-              <div className="border border-[#9E3329]/40 bg-[#9E3329]/8 px-3 py-2 text-xs text-[#9E3329]">
-                {error}
-              </div>
-            )}
+            <div className="space-y-2.5">
+              <button
+                type="submit"
+                disabled={busy || !objective.trim()}
+                className="silk-btn w-full inline-flex items-center justify-center gap-2 text-xs font-semibold py-3"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                {busy
+                  ? wakingUp
+                    ? "Waking up AI engine…"
+                    : "Analyzing website…"
+                  : "Analyze Website"}
+              </button>
 
-            <button
-              type="submit"
-              disabled={busy || !objective.trim()}
-              className="ext-btn w-full inline-flex items-center justify-center gap-2 font-mono-atlas text-xs font-semibold uppercase py-2.5"
-            >
-              <Compass className="w-4 h-4" />
-              {busy
-                ? wakingUp
-                  ? "Waking Up Free AI Engine..."
-                  : "Analyzing Website..."
-                : "Analyze Website & Create Plan"}
-            </button>
-
-            {wakingUp && (
-              <p className="text-[11px] text-center text-[#6E685C]">
-                Free cloud server is waking from sleep (~15–25s on first request). Subsequent steps run at full speed.
-              </p>
-            )}
+              {wakingUp ? (
+                <p className="text-[11px] text-center text-[#7A6052]">
+                  Free server is waking from sleep (~15–25s on first click).
+                </p>
+              ) : (
+                <p className="text-[11px] text-center text-[#8C7263]">
+                  Private · Forgotten right after download
+                </p>
+              )}
+            </div>
           </form>
         ) : task.status === "awaiting_approval" ? (
           <PlanPreview
@@ -558,9 +566,9 @@ export function App() {
             }}
           />
         ) : (
-          <div className="p-3 space-y-3">
+          <div className="flex-1 px-4 py-4 flex flex-col gap-3.5">
             {error && (
-              <div className="border border-[#9E3329]/40 bg-[#9E3329]/8 px-3 py-2 text-xs text-[#9E3329]">
+              <div className="rounded-2xl border border-[#B84237]/30 bg-[#B84237]/8 px-3.5 py-2.5 text-xs text-[#922C23]">
                 {error}
               </div>
             )}
@@ -574,12 +582,14 @@ export function App() {
               onRetryFailed={handleRetryFailed}
             />
 
-            <ResultsExportView
-              task={task}
-              onDownload={handleDownload}
-              onUpdateCell={handleUpdateCell}
-              onDeleteRecord={handleDeleteRecord}
-            />
+            {(task.records.length > 0 || task.status !== "running") && (
+              <ResultsExportView
+                task={task}
+                onDownload={handleDownload}
+                onUpdateCell={handleUpdateCell}
+                onDeleteRecord={handleDeleteRecord}
+              />
+            )}
 
             {task.status !== "running" && (
               <button
@@ -587,9 +597,9 @@ export function App() {
                 onClick={() => {
                   void handleForgetAndReset();
                 }}
-                className="w-full inline-flex items-center justify-center gap-1.5 border border-[#1F2421] bg-[#FFFDF8] hover:bg-[#EFE8D8] text-[#1F2421] font-mono-atlas text-xs font-semibold uppercase py-2"
+                className="silk-btn-secondary w-full inline-flex items-center justify-center gap-1.5 text-xs font-medium py-2.5"
               >
-                <PlusCircle className="w-3.5 h-3.5" /> Forget Data & Start New Task
+                <RotateCcw className="w-3.5 h-3.5" /> New Research Task
               </button>
             )}
           </div>

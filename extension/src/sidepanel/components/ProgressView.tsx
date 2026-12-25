@@ -1,5 +1,14 @@
 import { useEffect, useState } from "react";
-import { Pause, Play, RotateCcw, Square, AlertTriangle, CheckCircle2 } from "lucide-react";
+import {
+  Pause,
+  Play,
+  RotateCcw,
+  Square,
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+} from "lucide-react";
 import type { TaskSessionState } from "../../shared/types";
 
 interface ProgressViewProps {
@@ -11,14 +20,6 @@ interface ProgressViewProps {
   onRetryFailed: () => Promise<void>;
 }
 
-const STATUS_BADGE: Record<string, string> = {
-  running: "bg-[#264E36] text-[#FFFDF8]",
-  paused: "bg-[#B56E2B] text-[#FFFDF8]",
-  completed: "bg-[#264E36]/15 text-[#264E36] border border-[#264E36]/30",
-  stopped: "bg-[#EFE8D8] text-[#4A4E47] border border-[#C8BFA8]",
-  failed: "bg-[#9E3329]/15 text-[#9E3329] border border-[#9E3329]/30",
-};
-
 export function ProgressView({
   task,
   busy,
@@ -29,9 +30,11 @@ export function ProgressView({
 }: ProgressViewProps) {
   const isRunning = task.status === "running";
   const isPaused = task.status === "paused";
-  const isFinished = task.status === "completed" || task.status === "stopped";
+  const isCompleted = task.status === "completed";
 
+  const [showDetails, setShowDetails] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+
   useEffect(() => {
     if (!isRunning) return;
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
@@ -46,208 +49,245 @@ export function ProgressView({
   const secs = String(elapsedSec % 60).padStart(2, "0");
 
   const totalDiscovered = task.stats.pages_visited + task.stats.queued_pages;
-  const progressPct =
-    task.status === "completed"
-      ? 100
-      : totalDiscovered > 0
-      ? Math.min(99, Math.round((task.stats.pages_visited / totalDiscovered) * 100))
-      : 0;
+  const progressPct = isCompleted
+    ? 100
+    : totalDiscovered > 0
+    ? Math.min(99, Math.round((task.stats.pages_visited / totalDiscovered) * 100))
+    : 0;
+
+  // Compute SVG thread lengths out of 280 viewBox width
+  const threadMain = Math.max(12, Math.round((progressPct / 100) * 280));
+  const threadMid = Math.max(8, Math.round((progressPct / 100) * 268));
+  const threadSub = Math.min(280, Math.max(16, Math.round((progressPct / 100) * 286)));
+
+  // Pick newest collected record for the quiet single-line ticker below
+  const latestRecord = task.records[task.records.length - 1];
+  const primaryCol = task.schema_def.columns[0];
+  const secondaryCol = task.schema_def.columns.find(
+    (c, i) => i > 0 && (c.type === "currency" || /price|code|item|sku|time/i.test(c.key))
+  );
+  const latestTitle =
+    latestRecord && primaryCol
+      ? String(latestRecord.data[primaryCol.key] || "")
+      : "";
+  const latestMeta =
+    latestRecord && secondaryCol
+      ? String(latestRecord.data[secondaryCol.key] || "")
+      : "";
+
+  const statusLabel = isCompleted
+    ? "Weave complete"
+    : isPaused
+    ? "Paused"
+    : task.status === "stopped"
+    ? "Stopped"
+    : "Weaving dataset";
 
   return (
-    <div className="ext-card p-3 space-y-3">
-      {task.status === "completed" && (
-        <div className="bg-[#264E36] text-[#FFFDF8] px-3 py-2 flex items-center gap-2 font-mono-atlas text-xs font-semibold">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>
-            SCAN COMPLETE — {task.stats.records_extracted.toLocaleString()} record(s) ready to download!
+    <div className="space-y-3">
+      {/* Main Simplified Hero Card */}
+      <div className="silk-card p-5 space-y-4">
+        <div className="flex items-center justify-between text-xs">
+          <span
+            className={`inline-flex items-center gap-1.5 font-medium ${
+              isCompleted
+                ? "text-[#1E5638]"
+                : isPaused
+                ? "text-[#A64B2A]"
+                : "text-[#A64B2A]"
+            }`}
+          >
+            {isCompleted ? (
+              <CheckCircle2 className="w-3.5 h-3.5" />
+            ) : (
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  isRunning ? "bg-[#A64B2A] animate-pulse" : "bg-[#B89B8B]"
+                }`}
+              />
+            )}
+            {statusLabel}
+          </span>
+          <span className="font-mono-silk text-[11px] text-[#7A6052]">
+            {isCompleted
+              ? `100% · ${mins}:${secs}`
+              : `${progressPct}% · ${task.stats.queued_pages} left`}
           </span>
         </div>
-      )}
 
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="font-mono-atlas text-[11px] font-semibold text-[#264E36]">
-            {task.domain}
+        {/* Big Calm Record Count */}
+        <div>
+          <div className="font-serif-silk text-[44px] leading-none tabular-nums text-[#261C17]">
+            {task.stats.records_extracted.toLocaleString()}
           </div>
-          <div className="text-xs font-semibold text-[#1F2421] line-clamp-2">
-            {task.objective}
+          <div className="text-xs text-[#7A6052] mt-1.5">
+            {isCompleted
+              ? "records ready for Excel"
+              : task.stats.records_extracted === 1
+              ? "record collected so far"
+              : "records collected so far"}
           </div>
         </div>
-        <span
-          className={`shrink-0 font-mono-atlas text-[10px] font-bold uppercase px-2 py-0.5 ${
-            STATUS_BADGE[task.status] || "bg-[#EFE8D8] text-[#4A4E47]"
-          }`}
-        >
-          {task.status}
-        </span>
-      </div>
 
-      {task.current_url && (
-        <div className="bg-[#F6F1E6] border border-[#D4CBB7] px-2.5 py-1.5 font-mono-atlas text-[11px] text-[#4A4E47] truncate">
-          <span className="font-bold text-[#1F2421]">URL:</span> {task.current_url}
-        </div>
-      )}
-
-      <div className="grid grid-cols-5 gap-1.5 text-center">
-        <MetricBox label="Visited" value={task.stats.pages_visited} />
-        <MetricBox label="Relevant" value={task.stats.relevant_found} />
-        <MetricBox label="Records" value={task.stats.records_extracted} accent />
-        <MetricBox label="Skipped" value={task.stats.pages_skipped} />
-        <MetricBox
-          label="Failed"
-          value={task.stats.pages_failed}
-          warn={task.stats.pages_failed > 0}
-        />
-      </div>
-
-      {/* Live Progress Bar (Visited vs Total Discovered) */}
-      <div className="space-y-1">
-        <div className="flex items-center justify-between font-mono-atlas text-[10px] text-[#6E685C]">
-          <span>
-            {task.status === "completed"
-              ? "All discovered pages finished"
-              : `Progress (${task.stats.pages_visited} / ${Math.max(totalDiscovered, 1)} discovered)`}
-          </span>
-          <span className="font-bold text-[#1F2421]">{progressPct}%</span>
-        </div>
-        <div className="w-full h-2 bg-[#E3DCCB] overflow-hidden border border-[#C8BFA8]">
-          <div
-            className="h-full bg-[#264E36] transition-all duration-300"
-            style={{ width: `${progressPct}%` }}
+        {/* Delicate 3-Strand Woven Silk Threads Progress */}
+        <svg className="w-full h-7" viewBox="0 0 280 28" fill="none">
+          <line x1="0" y1="7" x2="280" y2="7" stroke="#E8D8CA" strokeWidth="2" strokeLinecap="round" />
+          <line
+            x1="0"
+            y1="7"
+            x2={threadMain}
+            y2="7"
+            stroke={isCompleted ? "#2E7D54" : "#A64B2A"}
+            strokeWidth="2.5"
+            strokeLinecap="round"
+            style={{ transition: "all 320ms ease" }}
           />
-        </div>
-      </div>
+          <line x1="0" y1="15" x2="280" y2="15" stroke="#E8D8CA" strokeWidth="2" strokeLinecap="round" />
+          <line
+            x1="0"
+            y1="15"
+            x2={threadMid}
+            y2="15"
+            stroke={isCompleted ? "#4B9970" : "#C97954"}
+            strokeWidth="2.5"
+            strokeLinecap="round"
+            style={{ transition: "all 320ms ease" }}
+          />
+          <line x1="0" y1="23" x2="280" y2="23" stroke="#E8D8CA" strokeWidth="2" strokeLinecap="round" />
+          <line
+            className={isRunning ? "anim-thread-drift" : ""}
+            x1="0"
+            y1="23"
+            x2={threadSub}
+            y2="23"
+            stroke={isCompleted ? "#2E7D54" : "#A64B2A"}
+            strokeWidth="2"
+            strokeLinecap="round"
+            style={{ transition: "all 320ms ease" }}
+          />
+        </svg>
 
-      {/* Hybrid Blueprint & AI Efficiency Bar */}
-      <div className="bg-[#FAF6EC] border border-[#D4CBB7] px-2.5 py-1.5 font-mono-atlas text-[10px] text-[#4A4E47] space-y-1">
-        <div className="flex items-center justify-between">
-          <span>
-            Blueprint:{" "}
-            <strong className={task.stats.blueprint_active ? "text-[#264E36]" : "text-[#6E685C]"}>
-              {task.stats.blueprint_active
-                ? `Active (${task.stats.blueprint_hits} local)`
-                : "Learning..."}
-            </strong>
-          </span>
-          <span>
-            AI Calls: <strong className="text-[#1F2421]">{task.stats.ai_calls_used}</strong>
-          </span>
-        </div>
-        <div className="flex items-center justify-between text-[#6E685C] border-t border-[#E3DCCB] pt-1">
-          <span>
-            Speed: <strong className="text-[#1F2421]">{pagesPerSec} pg/s</strong> · Time:{" "}
-            <strong className="text-[#1F2421]">
-              {mins}:{secs}
-            </strong>
-          </span>
-          <span>
-            Queued: <strong className="text-[#1F2421]">{task.stats.queued_pages}</strong>
-          </span>
-        </div>
-      </div>
+        {/* Quiet Collapsible Technical Details (hidden by default to prevent clutter) */}
+        <div className="pt-1 border-t border-[#A64B2A]/10">
+          <button
+            type="button"
+            onClick={() => setShowDetails((v) => !v)}
+            className="w-full flex items-center justify-between text-[11px] text-[#856B5C] hover:text-[#261C17] transition"
+          >
+            <span>
+              {task.stats.pages_visited} pages visited · {pagesPerSec} pg/s
+            </span>
+            <span className="inline-flex items-center gap-0.5">
+              Details{" "}
+              {showDetails ? (
+                <ChevronUp className="w-3 h-3" />
+              ) : (
+                <ChevronDown className="w-3 h-3" />
+              )}
+            </span>
+          </button>
 
-      {task.notice && (
-        <div
-          className={`px-2.5 py-2 text-[11px] flex gap-2 items-start border ${
-            task.stats.limit_reached || isPaused
-              ? "bg-[#B56E2B]/10 border-[#B56E2B]/35 text-[#5C3612]"
-              : "bg-[#264E36]/10 border-[#264E36]/30 text-[#1E3E2B]"
-          }`}
-        >
-          {isFinished && !task.stats.limit_reached ? (
-            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-          ) : (
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+          {showDetails && (
+            <div className="mt-2.5 pt-2.5 border-t border-[#A64B2A]/10 space-y-1.5 text-[11px] text-[#6E5446] font-mono-silk">
+              <div className="flex justify-between">
+                <span>Skipped / Failed</span>
+                <span>
+                  {task.stats.pages_skipped} / {task.stats.pages_failed}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>Blueprint / AI Calls</span>
+                <span>
+                  {task.stats.blueprint_active
+                    ? `${task.stats.blueprint_hits} local`
+                    : "Learning"}{" "}
+                  · {task.stats.ai_calls_used} AI
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>Elapsed Time</span>
+                <span>
+                  {mins}:{secs}
+                </span>
+              </div>
+              {task.current_url && (
+                <div className="truncate text-[10px] text-[#8C7263]" title={task.current_url}>
+                  {task.current_url}
+                </div>
+              )}
+            </div>
           )}
+        </div>
+      </div>
+
+      {/* Subtle Latest Collected Item Strip */}
+      {latestTitle && (
+        <div className="silk-card px-3.5 py-2.5 flex items-center justify-between text-xs">
+          <span className="truncate text-[#3D2E26]">{latestTitle}</span>
+          {latestMeta && (
+            <span className="font-semibold shrink-0 ml-3 text-[#A64B2A]">
+              {latestMeta}
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Blocker / Pause Notice */}
+      {task.notice && !isCompleted && (
+        <div className="rounded-2xl bg-[#A64B2A]/10 border border-[#A64B2A]/25 px-3.5 py-2.5 text-xs text-[#6B2D16] flex gap-2 items-start">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#A64B2A]" />
           <span>{task.notice}</span>
         </div>
       )}
 
-      {task.errors.length > 0 && (
-        <div className="bg-[#9E3329]/8 border border-[#9E3329]/30 p-2 text-[11px] text-[#9E3329] space-y-1 max-h-24 overflow-y-auto">
-          <div className="font-mono-atlas font-bold">
-            Errors &amp; Limitations ({task.errors.length})
-          </div>
-          {task.errors.slice(-3).map((err, i) => (
-            <div key={i} className="truncate" title={err}>
-              • {err}
-            </div>
-          ))}
+      {/* Clean Rounded Controls */}
+      {(isRunning || isPaused || (task.stats.pages_failed > 0 && !isRunning)) && (
+        <div className="flex flex-wrap gap-2">
+          {isRunning && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onPause}
+              className="silk-btn-secondary flex-1 inline-flex items-center justify-center gap-1.5 text-xs font-medium py-2.5"
+            >
+              <Pause className="w-3.5 h-3.5" /> Pause
+            </button>
+          )}
+
+          {isPaused && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onResume}
+              className="silk-btn flex-1 inline-flex items-center justify-center gap-1.5 text-xs font-semibold py-2.5"
+            >
+              <Play className="w-3.5 h-3.5" /> Resume
+            </button>
+          )}
+
+          {(isRunning || isPaused) && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onStop}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-[14px] bg-[#261C17] hover:bg-[#3A2B23] text-[#FBF7F2] text-xs font-medium py-2.5 transition"
+            >
+              <Square className="w-3 h-3" /> Stop
+            </button>
+          )}
+
+          {task.stats.pages_failed > 0 && !isRunning && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onRetryFailed}
+              className="silk-btn-secondary w-full inline-flex items-center justify-center gap-1.5 text-xs font-medium py-2"
+            >
+              <RotateCcw className="w-3.5 h-3.5" /> Retry Failed ({task.stats.pages_failed})
+            </button>
+          )}
         </div>
       )}
-
-      <div className="flex flex-wrap gap-1.5 pt-1 font-mono-atlas">
-        {isRunning && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={onPause}
-            className="flex-1 inline-flex items-center justify-center gap-1 bg-[#B56E2B] hover:bg-[#935720] text-[#FFFDF8] text-xs font-semibold py-2 uppercase"
-          >
-            <Pause className="w-3.5 h-3.5" /> Pause
-          </button>
-        )}
-
-        {isPaused && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={onResume}
-            className="ext-btn flex-1 inline-flex items-center justify-center gap-1 text-xs font-semibold py-2 uppercase"
-          >
-            <Play className="w-3.5 h-3.5" /> Resume
-          </button>
-        )}
-
-        {(isRunning || isPaused) && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={onStop}
-            className="flex-1 inline-flex items-center justify-center gap-1 bg-[#1F2421] hover:bg-[#3B3F39] text-[#FFFDF8] text-xs font-semibold py-2 uppercase"
-          >
-            <Square className="w-3.5 h-3.5" /> Stop
-          </button>
-        )}
-
-        {task.stats.pages_failed > 0 && !isRunning && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={onRetryFailed}
-            className="w-full inline-flex items-center justify-center gap-1 border border-[#264E36] bg-[#264E36]/10 hover:bg-[#264E36]/20 text-[#264E36] text-xs font-semibold py-1.5 uppercase"
-          >
-            <RotateCcw className="w-3.5 h-3.5" /> Retry Failed ({task.stats.pages_failed})
-          </button>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function MetricBox({
-  label,
-  value,
-  accent,
-  warn,
-}: {
-  label: string;
-  value: number;
-  accent?: boolean;
-  warn?: boolean;
-}) {
-  return (
-    <div
-      className={`py-1.5 px-1 border ${
-        accent
-          ? "bg-[#264E36]/10 border-[#264E36]/35 text-[#264E36]"
-          : warn
-          ? "bg-[#9E3329]/10 border-[#9E3329]/35 text-[#9E3329]"
-          : "bg-[#FAF6EC] border-[#D4CBB7] text-[#1F2421]"
-      }`}
-    >
-      <div className="font-folio text-sm font-bold leading-tight">{value}</div>
-      <div className="font-mono-atlas text-[9px] uppercase text-[#6E685C]">{label}</div>
     </div>
   );
 }
