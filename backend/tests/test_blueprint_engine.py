@@ -436,3 +436,170 @@ def test_queued_detail_pages_with_review_pagers_extract_records_instead_of_listi
     assert final_task["stats"]["pages_skipped"] == 0
     assert counter_llm.total_calls <= 4
 
+
+def test_entity_key_does_not_collapse_columns_containing_id_substring() -> None:
+    """Columns like 'inside_diameter', 'width', 'fluid' must NOT trigger 'id' code deduplication."""
+    from app.engine.normalizer import build_entity_key
+    from app.models.research import ColumnSchema
+
+    schema = DatasetSchema(
+        dataset_name="Hoses",
+        columns=[
+            ColumnSchema(key="product_name", label="Product Name", type="text"),
+            ColumnSchema(key="inside_diameter", label="Inside Diameter", type="text"),
+            ColumnSchema(key="fluid", label="Fluid", type="text"),
+            ColumnSchema(key="source_url", label="Source URL", type="url"),
+        ],
+    )
+    k1 = build_entity_key(
+        {"product_name": "Hose 96in", "inside_diameter": "1/2\"", "fluid": "Hydraulic Oil"},
+        schema,
+        "https://shop.example/hose-96",
+    )
+    k2 = build_entity_key(
+        {"product_name": "Hose 60in", "inside_diameter": "1/2\"", "fluid": "Hydraulic Oil"},
+        schema,
+        "https://shop.example/hose-60",
+    )
+    assert k1 != k2
+    assert k1 == "name:hose-96in"
+    assert k2 == "name:hose-60in"
+
+
+def test_blueprint_pagination_skips_previous_and_visited_page_1() -> None:
+    """On Page 2 with Previous/Page 1/Page 2/Page 3/Next controls, must advance to Page 3."""
+    from app.engine.blueprint import evaluate_listing_with_blueprint
+    from app.models.research import InteractiveElement
+
+    bp = SiteExtractionBlueprint(
+        domain="parts.example",
+        relevance_keywords=["hydraulic", "hose"],
+        detail_url_substrings=["/products/"],
+    )
+    plan = ResearchPlan(
+        objective_summary="Find hydraulic hoses",
+        target_entity="hydraulic hoses",
+        topic_keywords=["hydraulic", "hose"],
+    )
+    snap = PageSnapshot(
+        url="https://parts.example/hoses?page=2",
+        domain="parts.example",
+        title="Hydraulic Hoses - Page 2",
+        page_hint="listing",
+        candidate_links=[
+            InteractiveElement(
+                handle="l1",
+                text="Hydraulic Hose 84in",
+                href="https://parts.example/products/hose-84",
+                section="main",
+            )
+        ],
+        pagination_controls=[
+            InteractiveElement(
+                handle="p-prev",
+                role="pagination",
+                text="Previous",
+                href="https://parts.example/hoses?page=1",
+                section="main",
+            ),
+            InteractiveElement(
+                handle="p-1",
+                role="pagination",
+                text="1",
+                href="https://parts.example/hoses?page=1",
+                section="main",
+            ),
+            InteractiveElement(
+                handle="p-2",
+                role="pagination",
+                text="2",
+                href="https://parts.example/hoses?page=2",
+                section="main",
+            ),
+            InteractiveElement(
+                handle="p-3",
+                role="pagination",
+                text="3",
+                href="https://parts.example/hoses?page=3",
+                section="main",
+            ),
+            InteractiveElement(
+                handle="p-next",
+                role="pagination",
+                text="Next",
+                href="https://parts.example/hoses?page=3",
+                section="main",
+            ),
+        ],
+    )
+
+    ev = evaluate_listing_with_blueprint(
+        bp,
+        plan,
+        snap,
+        visited_canonicals={"https://parts.example/hoses?page=1", "https://parts.example/hoses?page=2"},
+    )
+    assert ev is not None
+    assert ev.pagination_url == "https://parts.example/hoses?page=3"
+
+
+def test_self_validating_blueprint_learns_colonless_oem_line_automatically() -> None:
+    """Blueprint self-refinement learns colon-less prefixes (like OEM replacement lines) automatically."""
+    from app.engine.blueprint import (
+        extract_record_with_blueprint,
+        refine_blueprint_from_sample,
+    )
+    from app.models.research import ColumnSchema
+
+    schema = DatasetSchema(
+        dataset_name="Hoses",
+        columns=[
+            ColumnSchema(key="product_name", label="Product Name", type="text"),
+            ColumnSchema(key="oem_numbers", label="OEM Replacement Numbers", type="text"),
+            ColumnSchema(key="source_url", label="Source URL", type="url"),
+        ],
+    )
+    sample_page = PageSnapshot(
+        url="https://parts.example/hose-1",
+        domain="parts.example",
+        title="Hydraulic Hose 96in",
+        page_hint="detail",
+        main_text=(
+            "Hydraulic Hose 96in\n"
+            "• Replaces Hydraulic Hose and Couplings OEM Number(s) 407441R1, 45A596, H412M96\n"
+            "• PSI: 4000\n"
+        ),
+    )
+    # Initial weak blueprint missed oem_numbers rule completely
+    weak_bp = SiteExtractionBlueprint(
+        domain="parts.example",
+        relevance_keywords=["hydraulic", "hose"],
+        field_rules=[FieldExtractionRule(column_key="product_name", from_title=True)],
+    )
+    refined = refine_blueprint_from_sample(
+        weak_bp,
+        schema,
+        sample_page,
+        verified_fields={
+            "product_name": "Hydraulic Hose 96in",
+            "oem_numbers": "407441R1, 45A596, H412M96",
+        },
+    )
+
+    # Now test refined blueprint on a BRAND-NEW page #2 with 0 LLM calls!
+    page_2 = PageSnapshot(
+        url="https://parts.example/hose-2",
+        domain="parts.example",
+        title="Hydraulic Hose 60in",
+        page_hint="detail",
+        main_text=(
+            "Hydraulic Hose 60in\n"
+            "• Replaces Hydraulic Hose and Couplings OEM Number(s) 407438R1, 82C60, TY3011\n"
+            "• PSI: 4000\n"
+        ),
+    )
+    res, coverage = extract_record_with_blueprint(refined, schema, page_2, pre_verified=True)
+    assert res.is_relevant is True
+    assert res.fields["oem_numbers"] == "407438R1, 82C60, TY3011"
+    assert coverage == 1.0
+

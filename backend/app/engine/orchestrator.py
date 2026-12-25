@@ -11,6 +11,7 @@ from app.engine.blueprint import (
     evaluate_listing_with_blueprint,
     extract_record_with_blueprint,
     learn_detail_url_substrings,
+    refine_blueprint_from_sample,
 )
 from app.engine.llm_client import LLMClient
 from app.engine.normalizer import (
@@ -424,7 +425,10 @@ class ResearchOrchestrator:
         used_blueprint_eval = False
         if rt.blueprint is not None:
             evaluation = evaluate_listing_with_blueprint(
-                rt.blueprint, state.research_plan, page
+                rt.blueprint,
+                state.research_plan,
+                page,
+                visited_canonicals=rt.visited_canonicals | rt.queued_canonicals,
             )
             if evaluation is not None:
                 used_blueprint_eval = True
@@ -578,10 +582,21 @@ class ResearchOrchestrator:
                 page,
                 pre_verified=pre_verified,
             )
-            # Accept locally unless a rich page yielded 0 fields (rare outlier layout)
+            # Count how many non-URL fields were populated; if a rich page with >=3 columns
+            # only filled <=1 field (e.g. just the page title), fall back to LLM cleanly.
+            non_url_cols = [
+                c for c in state.schema_def.columns if c.key != "source_url" and c.type != "url"
+            ]
+            filled_non_url = sum(
+                1 for c in non_url_cols if bp_result.fields.get(c.key) is not None
+            )
+            is_low_coverage = (
+                coverage == 0.0
+                or (len(non_url_cols) >= 3 and filled_non_url <= 1)
+            )
             is_outlier = (
                 bp_result.is_relevant
-                and coverage == 0.0
+                and is_low_coverage
                 and len(page.main_text) >= 250
                 and rt.ai_fallback_calls < _MAX_AI_OUTLIER_FALLBACKS
             )
@@ -595,7 +610,7 @@ class ResearchOrchestrator:
             extraction = rt.llm.extract_record(state.objective, state.schema_def, page)
             state.stats.ai_calls_used += 1
 
-            # Synthesize the reusable site blueprint once on the FIRST relevant detail page!
+            # Synthesize & self-validate the reusable site blueprint on the FIRST relevant detail page!
             if extraction.is_relevant and rt.blueprint is None:
                 bp = rt.llm.synthesize_blueprint(
                     state.objective,
@@ -605,10 +620,12 @@ class ResearchOrchestrator:
                     extraction.fields,
                 )
                 state.stats.ai_calls_used += 1
+                bp = refine_blueprint_from_sample(
+                    bp, state.schema_def, page, extraction.fields
+                )
                 for pref in rt.listing_url_patterns:
                     if pref not in bp.detail_url_substrings:
                         bp.detail_url_substrings.append(pref)
-                # Also learn URL prefix from this sample detail page itself
                 for pref in learn_detail_url_substrings([canonical]):
                     if pref not in bp.detail_url_substrings:
                         bp.detail_url_substrings.append(pref)

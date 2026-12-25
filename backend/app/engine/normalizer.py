@@ -150,18 +150,24 @@ def _slug_key(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
 
 
+_CODE_COL_RE = re.compile(
+    r"(?:^|_)(?:code|sku|isbn|doi|id|mpn|item_no|item_number|part_no|part_number|product_code|model_number)(?:$|_)",
+    re.IGNORECASE,
+)
+
+
 def build_entity_key(
     normalized_data: dict[str, Any],
     schema: DatasetSchema,
     canonical_url: str,
 ) -> str:
     """Create a stable entity key for deduplication across listing & detail pages."""
-    # Prefer an explicit unique code/SKU if extracted, else primary name/title, else URL
+    # Prefer an explicit unique code/SKU/part-number column (strict word/token boundary
+    # so columns like 'width', 'inside_diameter', 'fluid', or 'guide' NEVER falsely match 'id'!)
     code_candidates = [
         col.key
         for col in schema.columns
-        if any(tok in col.key.lower() for tok in ("code", "sku", "isbn", "doi", "id"))
-        and "url" not in col.key.lower()
+        if _CODE_COL_RE.search(col.key) and "url" not in col.key.lower()
     ]
     for key in code_candidates:
         val = normalized_data.get(key)

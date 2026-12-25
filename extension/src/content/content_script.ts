@@ -664,12 +664,20 @@ async function fastFetchSnapshot(
     const finalUrl = resp.url || targetUrl;
     const snapshot = buildSnapshotFromDocument(doc, finalUrl, false);
 
-    // If HTML is a thin client-rendered JS SPA shell, fall back to real active-tab load
+    // If HTML is a thin client-rendered JS SPA shell (only nav/footer boilerplate, no real main
+    // content or main-section links), fall back cleanly to loading in the real active Chrome tab.
+    const mainSectionLinks = snapshot.candidate_links.filter(
+      (l) => l.section === "main"
+    ).length;
+    const looksLikeLoadingShell =
+      /\b(loading\.\.\.|please wait|enable javascript)\b/i.test(snapshot.main_text) &&
+      snapshot.main_text.length < 400;
     const hasRichContent =
-      snapshot.main_text.length >= 120 ||
-      snapshot.structured_blocks.length >= 2 ||
-      snapshot.candidate_links.length >= 2 ||
-      snapshot.detected_blocker !== "none";
+      snapshot.detected_blocker !== "none" ||
+      (!looksLikeLoadingShell &&
+        (snapshot.structured_blocks.length >= 1 ||
+          mainSectionLinks >= 2 ||
+          snapshot.main_text.length >= 300));
 
     if (!hasRichContent) {
       return { ok: false, needsTabFallback: true };

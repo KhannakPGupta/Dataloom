@@ -15,6 +15,7 @@ from app.engine.llm_client import (
     _keyword_match_score,
     _strip_sidebar_recommendations,
 )
+from app.engine.normalizer import canonicalize_url
 from app.models.research import (
     DatasetSchema,
     FieldExtractionRule,
@@ -80,6 +81,8 @@ def evaluate_listing_with_blueprint(
     blueprint: SiteExtractionBlueprint,
     plan: ResearchPlan,
     snapshot: PageSnapshot,
+    *,
+    visited_canonicals: set[str] | None = None,
 ) -> PageEvaluation | None:
     """Deterministically evaluate a listing/pagination page using learned site patterns."""
     keywords = blueprint.relevance_keywords or plan.topic_keywords
@@ -142,15 +145,38 @@ def evaluate_listing_with_blueprint(
                 )
             )
 
+    visited = visited_canonicals or set()
+    current_canonical = canonicalize_url(snapshot.url)
     pagination_url: str | None = None
     pagination_handle: str | None = None
+
+    # Pass 1: Prefer explicit "Next / › / » / Load More" controls (skipping Previous / ‹ / «)
     for pg in snapshot.pagination_controls:
-        label = f"{pg.text} {pg.aria_label or ''}".lower()
-        if any(tok in label for tok in ("next", "more", "›", "»")) or pg.role == "pagination":
+        label = f"{pg.text} {pg.aria_label or ''}".strip().lower()
+        if any(bad in label for bad in ("prev", "previous", "‹", "«", "first")):
+            continue
+        is_next = any(tok in label for tok in ("next", "more", "›", "»"))
+        if is_next:
             if pg.href:
-                pagination_url = pg.href
-                break
-            if pg.handle and pagination_handle is None:
+                cand = canonicalize_url(pg.href, base_url=snapshot.url)
+                if cand != current_canonical and cand not in visited:
+                    pagination_url = pg.href
+                    break
+            elif pg.handle and pagination_handle is None:
+                pagination_handle = pg.handle
+
+    # Pass 2: If no explicit "Next" link matched, pick the first UNVISITED numbered page link
+    if not pagination_url and not pagination_handle:
+        for pg in snapshot.pagination_controls:
+            label = f"{pg.text} {pg.aria_label or ''}".strip().lower()
+            if any(bad in label for bad in ("prev", "previous", "‹", "«", "first")):
+                continue
+            if pg.href:
+                cand = canonicalize_url(pg.href, base_url=snapshot.url)
+                if cand != current_canonical and cand not in visited:
+                    pagination_url = pg.href
+                    break
+            elif pg.handle and pagination_handle is None:
                 pagination_handle = pg.handle
 
     # If zero relevant links and no pagination were found on a non-empty listing page,
@@ -356,4 +382,82 @@ def extract_record_with_blueprint(
         ),
         coverage,
     )
+
+
+def refine_blueprint_from_sample(
+    blueprint: SiteExtractionBlueprint,
+    schema: DatasetSchema,
+    snapshot: PageSnapshot,
+    verified_fields: dict[str, Any],
+) -> SiteExtractionBlueprint:
+    """Self-test the synthesized blueprint against Sample Page #1 and auto-patch missing rules.
+
+    For any column Gemini extracted on Sample Page #1 that the initial blueprint missed
+    (e.g., colon-less lines like 'Replaces ... OEM Number(s) 407441R1, ...'), automatically
+    locate the exact structured_block key or line prefix in Sample Page #1 and attach a
+    reusable rule so all 1,000+ subsequent pages extract that field accurately with 0 AI calls.
+    """
+    test_result, _ = extract_record_with_blueprint(
+        blueprint, schema, snapshot, pre_verified=True
+    )
+    primary_body = _strip_sidebar_recommendations(snapshot.main_text)
+    block_kv, _, _ = _parse_page_kv_and_sections(snapshot, primary_body)
+    rule_map = {r.column_key: r for r in blueprint.field_rules}
+
+    for col in schema.columns:
+        if col.key == "source_url" or col.type == "url":
+            continue
+        expected_val = verified_fields.get(col.key)
+        if expected_val is None:
+            continue
+        expected_str = (
+            ", ".join(str(x) for x in expected_val)
+            if isinstance(expected_val, list)
+            else str(expected_val)
+        ).strip()
+        if not expected_str or len(expected_str) < 2:
+            continue
+
+        # Already extracted cleanly by current blueprint -> no patch needed
+        got = test_result.fields.get(col.key)
+        if got is not None and str(got).strip():
+            continue
+
+        rule = rule_map.get(col.key)
+        if rule is None:
+            rule = FieldExtractionRule(column_key=col.key)
+            blueprint.field_rules.append(rule)
+            rule_map[col.key] = rule
+
+        # 1. Check if any structured_block holds this exact value
+        exp_low = expected_str.lower()
+        found_block_key: str | None = None
+        for bkey, bval in block_kv.items():
+            if exp_low in bval.lower() or bval.lower() in exp_low:
+                found_block_key = bkey
+                break
+        if found_block_key and found_block_key not in rule.structured_block_keys:
+            rule.structured_block_keys.append(found_block_key)
+            continue
+
+        # 2. Find the line in main_text containing the first significant snippet of expected_str
+        probe = expected_str.split("\n")[0].split(",")[0].strip()
+        if len(probe) < 2:
+            continue
+        for raw_line in primary_body.splitlines():
+            clean_line = re.sub(r"^[•\u2022\u25cf\-\*]+\s*", "", raw_line.strip()).strip()
+            pos = clean_line.lower().find(probe.lower())
+            if pos > 2:
+                prefix = clean_line[:pos].strip()
+                if 2 <= len(prefix) <= 70:
+                    if prefix.endswith(":"):
+                        lbl = prefix[:-1].strip()
+                        if lbl and lbl not in rule.text_labels:
+                            rule.text_labels.append(lbl)
+                    elif not rule.regex_pattern:
+                        # Generalize stable prefix (e.g. 'Replaces ... OEM Number(s)') into safe regex
+                        rule.regex_pattern = rf"{re.escape(prefix)}\s*([^\n]+)"
+                    break
+
+    return blueprint
 

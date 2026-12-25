@@ -78,19 +78,31 @@ async function captureTabSnapshot(tabId: number): Promise<PageSnapshot> {
   return response.snapshot;
 }
 
-function waitForTabComplete(tabId: number, timeoutMs = 15000): Promise<void> {
+function waitForTabNavigationOrSettle(
+  tabId: number,
+  previousUrl: string | undefined,
+  timeoutMs = 10000
+): Promise<void> {
   return new Promise((resolve) => {
     let settled = false;
+    let urlChangedTimer: ReturnType<typeof setTimeout> | null = null;
     const done = () => {
       if (settled) return;
       settled = true;
       chrome.tabs.onUpdated.removeListener(listener);
       clearTimeout(timer);
+      if (urlChangedTimer) clearTimeout(urlChangedTimer);
       resolve();
     };
     const listener = (updatedTabId: number, info: chrome.tabs.TabChangeInfo) => {
-      if (updatedTabId === tabId && info.status === "complete") {
+      if (updatedTabId !== tabId) return;
+      if (info.status === "complete") {
         done();
+        return;
+      }
+      // Handle SPA pushState search navigation that changes URL without a full page reload
+      if (info.url && previousUrl && info.url !== previousUrl && !urlChangedTimer) {
+        urlChangedTimer = setTimeout(done, 1200);
       }
     };
     chrome.tabs.onUpdated.addListener(listener);
@@ -184,10 +196,10 @@ async function runResearchLoop(
         for (const url of fallbackUrls) {
           if (handle.cancelled) break;
           try {
-            const loadPromise = waitForTabComplete(tabId);
+            const loadPromise = waitForTabNavigationOrSettle(tabId, undefined, 15000);
             await chrome.tabs.update(tabId, { url });
             await loadPromise;
-            await sleep(200);
+            await sleep(250);
             const snap = await captureTabSnapshot(tabId);
             batchItems.push({ page: snap });
           } catch (tabErr) {
@@ -252,10 +264,10 @@ async function runResearchLoop(
           }
 
           if (!usedFastFetch) {
-            const loadPromise = waitForTabComplete(tabId);
+            const loadPromise = waitForTabNavigationOrSettle(tabId, undefined, 15000);
             await chrome.tabs.update(tabId, { url: currentAction.target_url });
             await loadPromise;
-            await sleep(200);
+            await sleep(250);
           }
         } else if (
           currentAction.action_type === "search" ||
@@ -264,11 +276,12 @@ async function runResearchLoop(
           currentAction.action_type === "scroll"
         ) {
           await ensureContentScript(tabId);
+          const beforeTab = await chrome.tabs.get(tabId).catch(() => null);
           const loadPromise =
             currentAction.action_type === "scroll" ||
             currentAction.action_type === "paginate"
               ? sleep(700)
-              : waitForTabComplete(tabId, 10000);
+              : waitForTabNavigationOrSettle(tabId, beforeTab?.url, 10000);
 
           const execRes = (await chrome.tabs.sendMessage(tabId, {
             type: "CONTENT_EXECUTE_ACTION",
@@ -285,7 +298,7 @@ async function runResearchLoop(
 
           if (execRes.targetUrl) {
             failedUrl = execRes.targetUrl;
-            const navPromise = waitForTabComplete(tabId);
+            const navPromise = waitForTabNavigationOrSettle(tabId, beforeTab?.url, 15000);
             await chrome.tabs.update(tabId, { url: execRes.targetUrl });
             await navPromise;
           } else {
