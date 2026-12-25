@@ -457,13 +457,29 @@ function buildSnapshotFromDocument(
   const structuredBlocks = extractStructuredBlocks(doc, isLiveDoc);
   const pathLower = parsedUrl.pathname.toLowerCase();
   const hasQueryParam = /[?&](q|query|search|s|keyword)=/i.test(parsedUrl.search);
+  const isSearchUrl = hasQueryParam || /search|catalogsearch/i.test(pathLower);
+
+  // Detect real e-commerce/recipe/event detail pages via JSON-LD @type (e.g., Magento/partsasap.com)
+  const hasDetailJsonLd = Array.from(
+    doc.querySelectorAll('script[type="application/ld+json"]')
+  ).some((script) =>
+    /"@type"\s*:\s*"?(Product|Recipe|Event|Book|SoftwareApplication|Article|NewsArticle|RealEstateListing)"?/i.test(
+      script.textContent || ""
+    )
+  );
 
   let pageHint: PageKind = "unknown";
-  if (hasQueryParam || /search/i.test(pathLower)) {
+  if (isSearchUrl) {
     pageHint = "listing";
+  } else if (hasDetailJsonLd && paginationControls.length === 0) {
+    pageHint = "detail";
   } else if (pathLower === "/" || pathLower === "" || pathLower.endsWith("/index.html")) {
     pageHint = candidateLinks.length >= 6 ? "listing" : "home";
-  } else if (paginationControls.length > 0 || candidateLinks.length >= 8) {
+  } else if (paginationControls.length > 0) {
+    pageHint = "listing";
+  } else if (structuredBlocks.length >= 3 && mainText.length >= 120) {
+    pageHint = "detail";
+  } else if (candidateLinks.length >= 8) {
     pageHint = "listing";
   } else if (mainText.length >= 120 || structuredBlocks.length >= 2) {
     pageHint = "detail";
@@ -513,10 +529,18 @@ async function fastFetchSnapshot(
       return { ok: false, needsTabFallback: true };
     }
 
-    const resp = await fetch(targetUrl, {
-      credentials: "include",
-      redirect: "follow",
-    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12_000);
+    let resp: Response;
+    try {
+      resp = await fetch(targetUrl, {
+        credentials: "include",
+        redirect: "follow",
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
     if (resp.status === 429) {
       return {
         ok: true,

@@ -116,6 +116,13 @@ async function runResearchLoop(
   const handle: LoopHandle = { cancelled: false, tabId };
   activeLoops.set(taskId, handle);
 
+  // Keep MV3 service worker awake while an active research loop is running
+  const keepAlive = setInterval(() => {
+    chrome.runtime.getPlatformInfo(() => {
+      // no-op heartbeat resets Chrome MV3's 30s idle timer
+    });
+  }, 20_000);
+
   let currentAction: NextAction = initialAction;
 
   try {
@@ -342,6 +349,7 @@ async function runResearchLoop(
       message: err instanceof Error ? err.message : "Research loop stopped unexpectedly.",
     });
   } finally {
+    clearInterval(keepAlive);
     if (activeLoops.get(taskId) === handle) {
       activeLoops.delete(taskId);
     }

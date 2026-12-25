@@ -65,7 +65,8 @@ export async function saveExtensionSettings(
 async function apiFetch<T>(
   path: string,
   options: RequestInit = {},
-  includeCustomKey = false
+  includeCustomKey = false,
+  timeoutMs = 50_000
 ): Promise<T> {
   const settings = await getExtensionSettings();
   const headers = new Headers(options.headers || {});
@@ -76,10 +77,23 @@ async function apiFetch<T>(
     headers.set("X-User-Gemini-Key", settings.userGeminiKey);
   }
 
-  const response = await fetch(`${settings.apiBaseUrl}${path}`, {
-    ...options,
-    headers,
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let response: Response;
+  try {
+    response = await fetch(`${settings.apiBaseUrl}${path}`, {
+      ...options,
+      headers,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new Error("Request timed out waiting for AI backend. Click Resume or Stop.");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 
   if (!response.ok) {
     let detail = `Request failed (${response.status})`;

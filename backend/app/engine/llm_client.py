@@ -142,11 +142,11 @@ class _GeminiBlueprintOutput(BaseModel):
 
 
 def _extract_retry_delay_seconds(err_msg: str, attempt: int) -> float:
-    """Parse Gemini's suggested retry delay or fall back to exponential backoff."""
+    """Parse Gemini's suggested retry delay, capped to avoid HTTP/MV3 timeouts."""
     match = re.search(r"retry(?:Delay| in)\s*[:=]?\s*['\"]?(\d+(?:\.\d+)?)s?", err_msg, re.I)
     if match:
-        return max(1.0, min(float(match.group(1)) + 0.5, 30.0))
-    return float(min(2 * (2**attempt), 20))
+        return max(1.0, min(float(match.group(1)) + 0.5, 8.0))
+    return float(min(2 * (2**attempt), 8))
 
 
 class GeminiLLMClient(LLMClient):
@@ -159,7 +159,7 @@ class GeminiLLMClient(LLMClient):
         model: str = "gemini-3.5-flash-lite",
         genai_client: Any | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
-        max_retries: int = 4,
+        max_retries: int = 3,
     ) -> None:
         if genai_client is not None:
             self._client = genai_client

@@ -212,13 +212,22 @@ export function App() {
   async function handlePause() {
     if (!task) return;
     setBusy(true);
+    setError(null);
     try {
-      await chrome.runtime.sendMessage({
-        type: "PAUSE_RESEARCH_LOOP",
-        taskId: task.id,
-      } satisfies ExtensionMessage);
-      const updated = await api.pauseTask(task.id);
-      setTask(updated);
+      await chrome.runtime
+        .sendMessage({
+          type: "PAUSE_RESEARCH_LOOP",
+          taskId: task.id,
+        } satisfies ExtensionMessage)
+        .catch(() => undefined);
+      const updated = await api.pauseTask(task.id).catch(() => null);
+      setTask(
+        updated || {
+          ...task,
+          status: "paused",
+          notice: "Research paused locally.",
+        }
+      );
     } finally {
       setBusy(false);
     }
@@ -227,6 +236,7 @@ export function App() {
   async function handleResume() {
     if (!task) return;
     setBusy(true);
+    setError(null);
     try {
       const resumed = await api.resumeTask(task.id);
       setTask(resumed.task);
@@ -235,6 +245,8 @@ export function App() {
         taskId: task.id,
         nextAction: resumed.next_action,
       } satisfies ExtensionMessage);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not resume task.");
     } finally {
       setBusy(false);
     }
@@ -243,13 +255,22 @@ export function App() {
   async function handleStop() {
     if (!task) return;
     setBusy(true);
+    setError(null);
     try {
-      await chrome.runtime.sendMessage({
-        type: "STOP_RESEARCH_LOOP",
-        taskId: task.id,
-      } satisfies ExtensionMessage);
-      const stopped = await api.stopTask(task.id);
-      setTask(stopped);
+      await chrome.runtime
+        .sendMessage({
+          type: "STOP_RESEARCH_LOOP",
+          taskId: task.id,
+        } satisfies ExtensionMessage)
+        .catch(() => undefined);
+      const stopped = await api.stopTask(task.id).catch(() => null);
+      setTask(
+        stopped || {
+          ...task,
+          status: "stopped",
+          notice: "Research stopped. Collected records remain ready for export.",
+        }
+      );
     } finally {
       setBusy(false);
     }
@@ -258,6 +279,7 @@ export function App() {
   async function handleRetryFailed() {
     if (!task) return;
     setBusy(true);
+    setError(null);
     try {
       const retried = await api.retryFailed(task.id);
       setTask(retried.task);
@@ -266,6 +288,8 @@ export function App() {
         taskId: task.id,
         nextAction: retried.next_action,
       } satisfies ExtensionMessage);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not retry failed pages.");
     } finally {
       setBusy(false);
     }
@@ -561,6 +585,12 @@ export function App() {
           />
         ) : (
           <div className="p-3 space-y-3">
+            {error && (
+              <div className="border border-[#9E3329]/40 bg-[#9E3329]/8 px-3 py-2 text-xs text-[#9E3329]">
+                {error}
+              </div>
+            )}
+
             <ProgressView
               task={task}
               busy={busy}
