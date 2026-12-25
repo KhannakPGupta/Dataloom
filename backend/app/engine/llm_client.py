@@ -184,35 +184,88 @@ class GeminiLLMClient(LLMClient):
     ) -> Any:
         from google.genai import types
 
-        last_exc: Exception | None = None
-        for attempt in range(self._max_retries):
-            try:
-                response = self._client.models.generate_content(
-                    model=self._model,
-                    contents=json.dumps(user_payload, ensure_ascii=False),
-                    config=types.GenerateContentConfig(
-                        system_instruction=system_instruction,
-                        temperature=0.1,
-                        response_mime_type="application/json",
-                        response_schema=response_model,
-                    ),
-                )
-                if getattr(response, "parsed", None) is not None:
-                    return response.parsed
-                return response_model.model_validate_json(response.text or "{}")
-            except Exception as exc:
-                last_exc = exc
-                msg = str(exc).lower()
-                is_transient = any(
-                    tok in msg
-                    for tok in ("429", "resource_exhausted", "quota", "rate limit", "503", "unavailable")
-                )
-                if not is_transient or attempt >= self._max_retries - 1:
-                    raise
-                self._sleep(_extract_retry_delay_seconds(str(exc), attempt))
+        def _parse_json_text(raw_text: str) -> Any:
+            cleaned = (raw_text or "").strip()
+            if cleaned.startswith("```"):
+                cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+                cleaned = re.sub(r"\s*```$", "", cleaned)
+            return response_model.model_validate_json(cleaned or "{}")
 
-        assert last_exc is not None
-        raise last_exc
+        def _call_with_retry(use_response_schema: bool) -> Any:
+            last_exc: Exception | None = None
+            for attempt in range(self._max_retries):
+                try:
+                    if use_response_schema:
+                        cfg = types.GenerateContentConfig(
+                            system_instruction=system_instruction,
+                            temperature=0.1,
+                            response_mime_type="application/json",
+                            response_schema=response_model,
+                        )
+                        contents = json.dumps(user_payload, ensure_ascii=False)
+                    else:
+                        schema_json = json.dumps(
+                            response_model.model_json_schema(), ensure_ascii=False
+                        )
+                        cfg = types.GenerateContentConfig(
+                            system_instruction=(
+                                f"{system_instruction}\n\n"
+                                "Return ONLY a valid JSON object strictly matching this JSON Schema:\n"
+                                f"{schema_json}"
+                            ),
+                            temperature=0.1,
+                            response_mime_type="application/json",
+                        )
+                        contents = json.dumps(user_payload, ensure_ascii=False)
+
+                    response = self._client.models.generate_content(
+                        model=self._model,
+                        contents=contents,
+                        config=cfg,
+                    )
+                    if use_response_schema and getattr(response, "parsed", None) is not None:
+                        return response.parsed
+                    return _parse_json_text(getattr(response, "text", "") or "{}")
+                except Exception as exc:
+                    last_exc = exc
+                    msg = str(exc).lower()
+                    is_transient = any(
+                        tok in msg
+                        for tok in (
+                            "429",
+                            "resource_exhausted",
+                            "quota",
+                            "rate limit",
+                            "503",
+                            "unavailable",
+                        )
+                    )
+                    if not is_transient or attempt >= self._max_retries - 1:
+                        raise
+                    self._sleep(_extract_retry_delay_seconds(str(exc), attempt))
+
+            assert last_exc is not None
+            raise last_exc
+
+        try:
+            return _call_with_retry(use_response_schema=True)
+        except Exception as exc:
+            msg = str(exc).lower()
+            is_schema_reject = any(
+                tok in msg
+                for tok in (
+                    "400",
+                    "invalid_argument",
+                    "too many states",
+                    "response_schema",
+                    "unknown name",
+                    "schema",
+                )
+            )
+            if is_schema_reject:
+                # Fallback to JSON-mode prompt schema + strict Pydantic validation
+                return _call_with_retry(use_response_schema=False)
+            raise
 
     def plan_research(
         self, objective: str, snapshot: PageSnapshot

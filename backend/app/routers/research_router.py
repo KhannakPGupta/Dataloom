@@ -1,7 +1,49 @@
 """Stateless zero-storage API routes for Dataloom's autonomous website research engine."""
 
+import logging
+import re
+
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import Response
+
+logger = logging.getLogger(__name__)
+_KEY_REDACT_RE = re.compile(r"AIza[0-9A-Za-z_\-]{10,}")
+
+
+def _raise_friendly_ai_error(exc: Exception) -> None:
+    """Log full traceback server-side and return an actionable, key-safe error to the extension."""
+    logger.exception("AI research call failed: %s", exc)
+    raw = _KEY_REDACT_RE.sub("[REDACTED_KEY]", str(exc)).strip()
+    low = raw.lower()
+
+    if any(tok in low for tok in ("429", "resource_exhausted", "quota", "rate limit")):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=(
+                "Google Gemini free-tier quota is temporarily busy. Wait ~30 seconds, "
+                "or paste your own free Gemini API key in Extension Settings to continue immediately."
+            ),
+        ) from exc
+
+    if any(tok in low for tok in ("api_key_invalid", "api key not valid", "401", "403", "permission_denied")):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=(
+                "Gemini API key was rejected by Google AI Studio. Check GEMINI_API_KEY on Render "
+                "or enter a valid key in Extension Settings."
+            ),
+        ) from exc
+
+    if "404" in low and "model" in low:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Configured Gemini model is unavailable: {raw[:220]}",
+        ) from exc
+
+    raise HTTPException(
+        status_code=status.HTTP_502_BAD_GATEWAY,
+        detail=f"AI engine error: {raw[:260] or exc.__class__.__name__}",
+    ) from exc
 
 from app.config import Settings
 from app.engine.llm_client import build_llm_client
@@ -73,17 +115,23 @@ def plan_research_task(
                 headers={"Retry-After": str(retry_after)},
             )
 
-    llm_override = (
-        build_llm_client(settings, override_api_key=custom_key) if custom_key else None
-    )
-    return orchestrator.create_plan(
-        objective=payload.objective,
-        initial_page=payload.initial_page,
-        limits=payload.limits,
-        llm_override=llm_override,
-        supports_batch=payload.supports_batch,
-        batch_size=payload.batch_size,
-    )
+    try:
+        llm_override = (
+            build_llm_client(settings, override_api_key=custom_key) if custom_key else None
+        )
+        return orchestrator.create_plan(
+            objective=payload.objective,
+            initial_page=payload.initial_page,
+            limits=payload.limits,
+            llm_override=llm_override,
+            supports_batch=payload.supports_batch,
+            batch_size=payload.batch_size,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _raise_friendly_ai_error(exc)
+        raise  # pragma: no cover
 
 
 @router.get("/{task_id}", response_model=TaskSessionState)
@@ -125,7 +173,11 @@ def start_research_task(
     task_id: str,
     orchestrator: ResearchOrchestrator = Depends(get_orchestrator),
 ) -> StepResearchResponse:
-    result = orchestrator.start_task(task_id)
+    try:
+        result = orchestrator.start_task(task_id)
+    except Exception as exc:
+        _raise_friendly_ai_error(exc)
+        raise  # pragma: no cover
     if result is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -142,12 +194,16 @@ def submit_research_step(
     orchestrator: ResearchOrchestrator = Depends(get_orchestrator),
 ) -> StepResearchResponse:
     """Process one captured page snapshot and receive the next safe browser action."""
-    result = orchestrator.process_step(
-        task_id=task_id,
-        page=payload.page,
-        page_error=payload.page_error,
-        failed_url=payload.failed_url,
-    )
+    try:
+        result = orchestrator.process_step(
+            task_id=task_id,
+            page=payload.page,
+            page_error=payload.page_error,
+            failed_url=payload.failed_url,
+        )
+    except Exception as exc:
+        _raise_friendly_ai_error(exc)
+        raise  # pragma: no cover
     if result is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -164,7 +220,11 @@ def submit_research_step_batch(
     orchestrator: ResearchOrchestrator = Depends(get_orchestrator),
 ) -> StepResearchResponse:
     """Process a parallel batch of fetched pages in one round-trip for 1,000s-of-rows speed."""
-    result = orchestrator.process_batch(task_id=task_id, items=payload.items)
+    try:
+        result = orchestrator.process_batch(task_id=task_id, items=payload.items)
+    except Exception as exc:
+        _raise_friendly_ai_error(exc)
+        raise  # pragma: no cover
     if result is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

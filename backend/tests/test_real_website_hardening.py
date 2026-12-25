@@ -172,3 +172,70 @@ def test_direct_listing_and_button_load_more_pagination() -> None:
     assert s1["next_action"]["action_type"] == "paginate"
     assert s1["next_action"]["target_handle"] == "btn-load-more"
 
+
+def test_gemini_schema_400_falls_back_to_json_mode_cleanly() -> None:
+    """If Gemini rejects response_schema with 400 INVALID_ARGUMENT, fallback to JSON mode."""
+    expected = _GeminiExtractionResult(
+        is_relevant=True,
+        reason="Extracted via JSON fallback.",
+        fields=[_GeminiKV(key="product_name", value="Hydraulic Hose X")],
+    )
+
+    class _SchemaRejectingModels:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def generate_content(self, *, model, contents, config):
+            self.calls += 1
+            if getattr(config, "response_schema", None) is not None:
+                raise RuntimeError(
+                    "400 INVALID_ARGUMENT: The specified schema produces a constraint that has too many states."
+                )
+            return SimpleNamespace(parsed=None, text=expected.model_dump_json())
+
+    models = _SchemaRejectingModels()
+    client = GeminiLLMClient(
+        api_key="fake-key",
+        genai_client=SimpleNamespace(models=models),
+        sleep_fn=lambda _s: None,
+    )
+    schema = DatasetSchema(
+        dataset_name="Hoses",
+        columns=[ColumnSchema(key="product_name", label="Product Name", type="text")],
+    )
+    snap = PageSnapshot(
+        url="https://partsasap.com/hose-x",
+        domain="partsasap.com",
+        title="Hydraulic Hose X",
+        main_text="Hydraulic Hose X",
+    )
+
+    result = client.extract_record("Find hoses", schema, snap)
+    assert models.calls == 2
+    assert result.is_relevant is True
+    assert result.fields["product_name"] == "Hydraulic Hose X"
+
+
+def test_router_returns_friendly_key_safe_error_instead_of_blank_500() -> None:
+    """Verify upstream Gemini errors return readable 429/502 JSON without leaking API keys."""
+
+    class _BrokenKeyLLM:
+        provider_name = "gemini"
+        is_mock = False
+
+        def plan_research(self, objective, snapshot):
+            raise RuntimeError("403 PERMISSION_DENIED: API_KEY_INVALID for key AIzaFakeSecret1234567890")
+
+    client = TestClient(create_app(Settings(_env_file=None), llm_client=_BrokenKeyLLM()))  # type: ignore[arg-type]
+    resp = client.post(
+        "/api/v1/research/plan",
+        json={
+            "objective": "Find all hydraulic hoses on partsasap.com",
+            "initial_page": {"url": "https://partsasap.com/", "domain": "partsasap.com"},
+        },
+    )
+    assert resp.status_code == 502
+    detail = resp.json()["detail"]
+    assert "Gemini API key was rejected" in detail
+    assert "AIzaFakeSecret" not in detail
+
