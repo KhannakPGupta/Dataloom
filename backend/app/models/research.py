@@ -140,6 +140,7 @@ class NextAction(BaseModel):
     target_handle: str | None = None
     target_url: str | None = None
     batch_urls: list[str] = Field(default_factory=list)
+    listing_urls: list[str] = Field(default_factory=list)
     query: str | None = None
     reason: str
     requires_confirmation: bool = False
@@ -237,7 +238,7 @@ class PlanResearchRequest(BaseModel):
     initial_page: PageSnapshot
     limits: TaskLimits | None = None
     supports_batch: bool = False
-    batch_size: int = Field(default=6, ge=1, le=12)
+    batch_size: int = Field(default=12, ge=1, le=20)
 
 
 class UpdateTaskConfigRequest(BaseModel):

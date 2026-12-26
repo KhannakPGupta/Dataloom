@@ -720,7 +720,9 @@ def test_orchestrator_recovers_pagination_when_llm_omits_it_and_uses_live_tab() 
     assert s1["next_action"]["target_url"] == f"https://{domain}/hydraulic-hose-1.html"
     assert s1["next_action"]["prefer_live_tab"] is False
 
-    # Step 2: submit detail #1 -> learns blueprint -> next should be detail #2 ONLY (not mixed with Page 2!)
+    # Step 2: submit detail #1 -> learns blueprint -> next batch includes BOTH detail #2
+    # AND Page 2 in parallel, with Page 2 tagged in listing_urls so SSR sites fetch it in
+    # ~150ms while JS SPAs auto-fallback to the live tab!
     s2 = client.post(
         f"/api/v1/research/{task_id}/step",
         json={
@@ -733,26 +735,11 @@ def test_orchestrator_recovers_pagination_when_llm_omits_it_and_uses_live_tab() 
             }
         },
     ).json()
-    assert s2["next_action"]["action_type"] == "navigate"
-    assert s2["next_action"]["target_url"] == f"https://{domain}/hydraulic-hose-2.html"
-    assert s2["next_action"]["prefer_live_tab"] is False
-
-    # Step 3: submit detail #2 -> next MUST be Page 2 with prefer_live_tab=True!
-    s3 = client.post(
-        f"/api/v1/research/{task_id}/step",
-        json={
-            "page": {
-                "url": f"https://{domain}/hydraulic-hose-2.html",
-                "domain": domain,
-                "title": "Hydraulic Hose 84in x 3/8in",
-                "page_hint": "detail",
-                "main_text": "Hydraulic Hose 84in x 3/8in\nPrice: $30.99",
-            }
-        },
-    ).json()
-    assert s3["next_action"]["action_type"] == "navigate"
-    assert s3["next_action"]["prefer_live_tab"] is True
-    assert "p=2" in s3["next_action"]["target_url"]
+    assert s2["next_action"]["action_type"] == "batch_navigate"
+    assert f"https://{domain}/hydraulic-hose-2.html" in s2["next_action"]["batch_urls"]
+    assert any("p=2" in u for u in s2["next_action"]["batch_urls"])
+    assert len(s2["next_action"]["listing_urls"]) == 1
+    assert "p=2" in s2["next_action"]["listing_urls"][0]
 
 
 def test_blueprint_strict_accuracy_rejects_tubes_and_fits_couplers() -> None:

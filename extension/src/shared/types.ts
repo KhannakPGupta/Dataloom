@@ -112,6 +112,7 @@ export interface NextAction {
   target_handle?: string | null;
   target_url?: string | null;
   batch_urls?: string[];
+  listing_urls?: string[];
   query?: string | null;
   reason: string;
   requires_confirmation: boolean;
@@ -205,8 +206,8 @@ export type ExtensionMessage =
   | { type: "PAUSE_RESEARCH_LOOP"; taskId: string }
   | { type: "STOP_RESEARCH_LOOP"; taskId: string }
   | { type: "CONTENT_CAPTURE_SNAPSHOT" }
-  | { type: "CONTENT_FAST_FETCH"; url: string }
-  | { type: "CONTENT_FAST_FETCH_BATCH"; urls: string[] }
+  | { type: "CONTENT_FAST_FETCH"; url: string; expectListing?: boolean }
+  | { type: "CONTENT_FAST_FETCH_BATCH"; urls: string[]; listingUrls?: string[] }
   | { type: "CONTENT_EXECUTE_ACTION"; action: NextAction }
   | { type: "TASK_STATE_UPDATED"; task: TaskSessionState; lastAction?: NextAction }
   | { type: "LOOP_ERROR"; message: string };

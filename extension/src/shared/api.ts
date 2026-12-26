@@ -124,7 +124,7 @@ export const api = {
           objective,
           initial_page: initialPage,
           supports_batch: true,
-          batch_size: 6,
+          batch_size: 12,
         }),
       },
       true

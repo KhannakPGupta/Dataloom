@@ -22,6 +22,16 @@ interface LoopHandle {
 }
 
 const activeLoops = new Map<string, LoopHandle>();
+// Remember domains whose search/listing pages require full JS rendering in the live tab
+const spaListingDomains = new Set<string>();
+
+function getHost(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./i, "").toLowerCase();
+  } catch {
+    return "";
+  }
+}
 
 // Open the Side Panel automatically when the user clicks the Dataloom toolbar icon
 if (chrome.sidePanel?.setPanelBehavior) {
@@ -66,11 +76,23 @@ async function ensureContentScript(tabId: number): Promise<void> {
   });
 }
 
+async function sendToContentScript<T>(tabId: number, msg: ExtensionMessage): Promise<T> {
+  try {
+    return (await chrome.tabs.sendMessage(tabId, msg)) as T;
+  } catch {
+    await ensureContentScript(tabId);
+    return (await chrome.tabs.sendMessage(tabId, msg)) as T;
+  }
+}
+
 async function captureTabSnapshot(tabId: number): Promise<PageSnapshot> {
-  await ensureContentScript(tabId);
-  const response = (await chrome.tabs.sendMessage(tabId, {
+  const response = await sendToContentScript<{
+    ok: boolean;
+    snapshot?: PageSnapshot;
+    error?: string;
+  }>(tabId, {
     type: "CONTENT_CAPTURE_SNAPSHOT",
-  } satisfies ExtensionMessage)) as { ok: boolean; snapshot?: PageSnapshot; error?: string };
+  });
 
   if (!response?.ok || !response.snapshot) {
     throw new Error(response?.error || "Failed to read webpage content.");
@@ -146,50 +168,65 @@ async function runResearchLoop(
         break;
       }
 
-      // Parallel 6x batch fetching (used automatically once SiteExtractionBlueprint is learned)
+      // Parallel batch fetching (up to 12 pages per round-trip with 8x polite concurrency;
+      // SSR listing pages ride in the same batch while JS SPAs auto-fallback to the live tab).
       if (
         currentAction.action_type === "batch_navigate" &&
         currentAction.batch_urls &&
         currentAction.batch_urls.length > 0
       ) {
-        const urls = currentAction.batch_urls;
+        const listingSet = new Set(currentAction.listing_urls || []);
         const batchItems: StepBatchItem[] = [];
         const fallbackUrls: string[] = [];
+        const fastFetchUrls: string[] = [];
 
-        try {
-          await ensureContentScript(tabId);
-          const batchRes = (await chrome.tabs.sendMessage(tabId, {
-            type: "CONTENT_FAST_FETCH_BATCH",
-            urls,
-          } satisfies ExtensionMessage)) as {
-            ok: boolean;
-            results?: Array<{
-              url: string;
-              ok: boolean;
-              snapshot?: PageSnapshot;
-              needsTabFallback?: boolean;
-              error?: string;
-            }>;
-          };
-
-          if (batchRes?.ok && batchRes.results) {
-            for (const item of batchRes.results) {
-              if (item.ok && item.snapshot) {
-                batchItems.push({ page: item.snapshot });
-              } else if (item.needsTabFallback) {
-                fallbackUrls.push(item.url);
-              } else {
-                batchItems.push({
-                  page_error: item.error || "Fast batch fetch failed.",
-                  failed_url: item.url,
-                });
-              }
-            }
+        for (const u of currentAction.batch_urls) {
+          if (listingSet.has(u) && spaListingDomains.has(getHost(u))) {
+            fallbackUrls.push(u);
           } else {
-            fallbackUrls.push(...urls);
+            fastFetchUrls.push(u);
           }
-        } catch {
-          fallbackUrls.push(...urls);
+        }
+
+        if (fastFetchUrls.length > 0) {
+          try {
+            const batchRes = await sendToContentScript<{
+              ok: boolean;
+              results?: Array<{
+                url: string;
+                ok: boolean;
+                snapshot?: PageSnapshot;
+                needsTabFallback?: boolean;
+                error?: string;
+              }>;
+            }>(tabId, {
+              type: "CONTENT_FAST_FETCH_BATCH",
+              urls: fastFetchUrls,
+              listingUrls: Array.from(listingSet),
+            });
+
+            if (batchRes?.ok && batchRes.results) {
+              for (const item of batchRes.results) {
+                if (item.ok && item.snapshot) {
+                  batchItems.push({ page: item.snapshot });
+                } else if (item.needsTabFallback) {
+                  if (listingSet.has(item.url)) {
+                    spaListingDomains.add(getHost(item.url));
+                  }
+                  fallbackUrls.push(item.url);
+                } else {
+                  batchItems.push({
+                    page_error: item.error || "Fast batch fetch failed.",
+                    failed_url: item.url,
+                  });
+                }
+              }
+            } else {
+              fallbackUrls.push(...fastFetchUrls);
+            }
+          } catch {
+            fallbackUrls.push(...fastFetchUrls);
+          }
         }
 
         // Fall back to active-tab loading only for JS-rendered SPA URLs in this batch
@@ -199,7 +236,7 @@ async function runResearchLoop(
             const loadPromise = waitForTabNavigationOrSettle(tabId, undefined, 15000);
             await chrome.tabs.update(tabId, { url });
             await loadPromise;
-            await sleep(250);
+            await sleep(listingSet.has(url) ? 550 : 250);
             const snap = await captureTabSnapshot(tabId);
             batchItems.push({ page: snap });
           } catch (tabErr) {
@@ -241,25 +278,32 @@ async function runResearchLoop(
       try {
         if (currentAction.action_type === "navigate" && currentAction.target_url) {
           failedUrl = currentAction.target_url;
+          const isListingTarget = (currentAction.listing_urls || []).includes(
+            currentAction.target_url
+          );
+          const mustUseLiveTab =
+            Boolean(currentAction.prefer_live_tab) ||
+            (isListingTarget && spaListingDomains.has(getHost(currentAction.target_url)));
 
-          // Listing/pagination pages open in the live Chrome tab (prefer_live_tab) so
-          // client-side JS search grids render Page 2+ reliably; detail pages use ultra-fast
-          // same-origin HTML fetch (~30-80ms) with automatic tab fallback for SPAs.
+          // Try ultra-fast same-origin HTML fetch first (~30-150ms); automatically falls back
+          // to full browser-tab navigation if the page is a client-rendered JS SPA.
           let usedFastFetch = false;
-          if (!currentAction.prefer_live_tab) {
+          if (!mustUseLiveTab) {
             try {
-              await ensureContentScript(tabId);
-              const fastRes = (await chrome.tabs.sendMessage(tabId, {
-                type: "CONTENT_FAST_FETCH",
-                url: currentAction.target_url,
-              } satisfies ExtensionMessage)) as {
+              const fastRes = await sendToContentScript<{
                 ok: boolean;
                 snapshot?: PageSnapshot;
                 needsTabFallback?: boolean;
-              };
+              }>(tabId, {
+                type: "CONTENT_FAST_FETCH",
+                url: currentAction.target_url,
+                expectListing: isListingTarget,
+              });
               if (fastRes?.ok && fastRes.snapshot) {
                 fastSnapshot = fastRes.snapshot;
                 usedFastFetch = true;
+              } else if (fastRes?.needsTabFallback && isListingTarget) {
+                spaListingDomains.add(getHost(currentAction.target_url));
               }
             } catch {
               usedFastFetch = false;
@@ -270,7 +314,7 @@ async function runResearchLoop(
             const loadPromise = waitForTabNavigationOrSettle(tabId, undefined, 15000);
             await chrome.tabs.update(tabId, { url: currentAction.target_url });
             await loadPromise;
-            await sleep(currentAction.prefer_live_tab ? 600 : 250);
+            await sleep(isListingTarget || currentAction.prefer_live_tab ? 550 : 250);
           }
         } else if (
           currentAction.action_type === "search" ||
@@ -278,7 +322,6 @@ async function runResearchLoop(
           currentAction.action_type === "paginate" ||
           currentAction.action_type === "scroll"
         ) {
-          await ensureContentScript(tabId);
           const beforeTab = await chrome.tabs.get(tabId).catch(() => null);
           const loadPromise =
             currentAction.action_type === "scroll"
@@ -289,14 +332,14 @@ async function runResearchLoop(
                   currentAction.action_type === "paginate" ? 6000 : 10000
                 );
 
-          const execRes = (await chrome.tabs.sendMessage(tabId, {
-            type: "CONTENT_EXECUTE_ACTION",
-            action: currentAction,
-          } satisfies ExtensionMessage)) as {
+          const execRes = await sendToContentScript<{
             ok: boolean;
             targetUrl?: string;
             error?: string;
-          };
+          }>(tabId, {
+            type: "CONTENT_EXECUTE_ACTION",
+            action: currentAction,
+          });
 
           if (!execRes?.ok) {
             throw new Error(execRes?.error || "Browser action failed.");

@@ -801,12 +801,13 @@ function capturePageSnapshot(): PageSnapshot {
 }
 
 /**
- * Ultra-fast same-origin page fetch (~30-80ms vs ~2500ms full tab load).
+ * Ultra-fast same-origin page fetch (~30-150ms vs ~3500ms full tab load).
  * Returns `needsTabFallback: true` if the page looks like an empty JS SPA shell
  * so the service worker automatically opens it in the active tab instead.
  */
 async function fastFetchSnapshot(
-  targetUrl: string
+  targetUrl: string,
+  expectListing = false
 ): Promise<{
   ok: boolean;
   snapshot?: PageSnapshot;
@@ -874,6 +875,22 @@ async function fastFetchSnapshot(
     const looksLikeLoadingShell =
       /\b(loading\.\.\.|please wait|enable javascript)\b/i.test(snapshot.main_text) &&
       snapshot.main_text.length < 400;
+
+    if (expectListing) {
+      // Stricter SPA check for search/pagination pages: must actually contain product cards
+      // or pagination controls in the SSR HTML, otherwise fall back to the live Chrome tab.
+      const hasListingContent =
+        snapshot.detected_blocker !== "none" ||
+        (!looksLikeLoadingShell &&
+          (mainSectionLinks >= 3 || snapshot.pagination_controls.length >= 1));
+      if (!hasListingContent) {
+        return { ok: false, needsTabFallback: true };
+      }
+      // Trim navigation links on Page 2+ listings to keep batch uploads compact
+      snapshot.navigation_links = [];
+      return { ok: true, snapshot };
+    }
+
     const hasRichContent =
       snapshot.detected_blocker !== "none" ||
       (!looksLikeLoadingShell &&
@@ -883,6 +900,13 @@ async function fastFetchSnapshot(
 
     if (!hasRichContent) {
       return { ok: false, needsTabFallback: true };
+    }
+
+    // Trim unused nav/card links on detail pages (~80% smaller upload payload per batch!)
+    if (snapshot.page_hint === "detail") {
+      snapshot.navigation_links = [];
+      snapshot.candidate_links = snapshot.candidate_links.slice(0, 6);
+      snapshot.main_text = snapshot.main_text.slice(0, 16000);
     }
 
     return { ok: true, snapshot };
@@ -999,6 +1023,23 @@ function executeActionInPage(action: NextAction): {
   return { ok: true };
 }
 
+async function runWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIdx = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (nextIdx < items.length) {
+      const idx = nextIdx++;
+      results[idx] = await worker(items[idx]);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+
 const GLOBAL_FLAG = "__DATALOOM_CONTENT_READY__";
 if (!(window as unknown as Record<string, boolean>)[GLOBAL_FLAG]) {
   (window as unknown as Record<string, boolean>)[GLOBAL_FLAG] = true;
@@ -1017,17 +1058,16 @@ if (!(window as unknown as Record<string, boolean>)[GLOBAL_FLAG]) {
     }
 
     if (message.type === "CONTENT_FAST_FETCH") {
-      void fastFetchSnapshot(message.url).then(sendResponse);
+      void fastFetchSnapshot(message.url, Boolean(message.expectListing)).then(sendResponse);
       return true;
     }
 
     if (message.type === "CONTENT_FAST_FETCH_BATCH") {
-      void Promise.all(
-        message.urls.map(async (url) => ({
-          url,
-          ...(await fastFetchSnapshot(url)),
-        }))
-      ).then((results) => sendResponse({ ok: true, results }));
+      const listingSet = new Set(message.listingUrls || []);
+      void runWithConcurrency(message.urls, 8, async (url) => ({
+        url,
+        ...(await fastFetchSnapshot(url, listingSet.has(url))),
+      })).then((results) => sendResponse({ ok: true, results }));
       return true;
     }
 

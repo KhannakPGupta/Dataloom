@@ -50,7 +50,7 @@ class _TaskRuntime:
     initial_page: PageSnapshot
     llm: LLMClient
     supports_batch: bool = False
-    batch_size: int = 6
+    batch_size: int = 12
     blueprint: SiteExtractionBlueprint | None = None
     listing_url_patterns: list[str] = field(default_factory=list)
     ai_fallback_calls: int = 0
@@ -131,7 +131,7 @@ class ResearchOrchestrator:
         limits: TaskLimits | None = None,
         llm_override: LLMClient | None = None,
         supports_batch: bool = False,
-        batch_size: int = 6,
+        batch_size: int = 12,
     ) -> TaskSessionState:
         self._purge_expired_sessions()
         active_llm = llm_override or self._llm
@@ -785,10 +785,12 @@ class ResearchOrchestrator:
             return NextAction(action_type="finish", reason=state.notice)
 
         # Drain already-visited URLs from the front of the queue.
-        # Listing/pagination pages ALWAYS run individually in the live tab so JS-rendered
-        # search grids (Algolia, Magento Live Search, Klevu, React) populate Page 2+ reliably,
-        # while detail pages run 6x in parallel via fastFetch!
+        # Once the site blueprint is active, allow up to 1 listing/pagination URL to ride
+        # in the SAME parallel batch as detail URLs (tagged in `listing_urls`) so SSR sites
+        # fetch Page N+1 in ~150ms alongside Page N's products, while JS SPAs automatically
+        # fall back to loading that listing URL in the live Chrome tab!
         pending_batch: list[str] = []
+        batch_listing_urls: list[str] = []
         max_pop = rt.batch_size if (rt.supports_batch and rt.blueprint is not None) else 1
         if state.limits.max_pages is not None:
             remaining_budget = max(0, state.limits.max_pages - state.stats.pages_visited)
@@ -802,21 +804,26 @@ class ResearchOrchestrator:
                 continue
             is_listing_url = rt.queued_page_types.get(canonical) == "listing"
             if is_listing_url:
-                # If we already accumulated detail URLs for a batch, finish that batch first;
-                # otherwise pop this listing page alone so it opens in the live tab!
-                if pending_batch:
+                if max_pop == 1:
+                    rt.url_queue.pop(0)
+                    state.stats.queued_pages = len(rt.url_queue)
+                    return NextAction(
+                        action_type="navigate",
+                        target_url=peek_url,
+                        listing_urls=[peek_url],
+                        prefer_live_tab=False,
+                        reason=(
+                            f"Loading next results page "
+                            f"({len(rt.url_queue)} queued)."
+                        ),
+                    )
+                if batch_listing_urls:
+                    # Keep at most 1 listing page per batch so pagination stays ordered
                     break
                 rt.url_queue.pop(0)
-                state.stats.queued_pages = len(rt.url_queue)
-                return NextAction(
-                    action_type="navigate",
-                    target_url=peek_url,
-                    prefer_live_tab=True,
-                    reason=(
-                        f"Loading next results page in live tab "
-                        f"({len(rt.url_queue)} queued)."
-                    ),
-                )
+                pending_batch.append(peek_url)
+                batch_listing_urls.append(peek_url)
+                continue
             rt.url_queue.pop(0)
             pending_batch.append(peek_url)
 
@@ -825,6 +832,7 @@ class ResearchOrchestrator:
             return NextAction(
                 action_type="batch_navigate",
                 batch_urls=pending_batch,
+                listing_urls=batch_listing_urls,
                 reason=(
                     f"Fetching {len(pending_batch)} pages in parallel via learned blueprint "
                     f"({len(rt.url_queue)} remaining in queue)."
@@ -836,6 +844,7 @@ class ResearchOrchestrator:
             return NextAction(
                 action_type="navigate",
                 target_url=pending_batch[0],
+                listing_urls=batch_listing_urls,
                 reason=f"Visiting queued page ({len(rt.url_queue)} remaining in queue).",
             )
 
