@@ -87,6 +87,7 @@ export interface InteractiveElement {
   aria_label?: string | null;
   section: "header" | "nav" | "main" | "sidebar" | "footer" | "unknown";
   snippet: string;
+  image_url?: string | null;
 }
 
 export interface PageSnapshot {
@@ -94,6 +95,7 @@ export interface PageSnapshot {
   domain: string;
   title: string;
   meta_description: string;
+  image_url?: string | null;
   page_hint: PageKind;
   search_inputs: InteractiveElement[];
   navigation_links: InteractiveElement[];
@@ -123,6 +125,7 @@ export interface ExtractedRecord {
   data: Record<string, unknown>;
   raw_data: Record<string, unknown>;
   source_urls: string[];
+  image_url?: string | null;
   missing_fields: string[];
   validation_warnings: string[];
   extracted_at: string;

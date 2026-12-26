@@ -89,6 +89,7 @@ class InteractiveElement(BaseModel):
     aria_label: str | None = None
     section: Literal["header", "nav", "main", "sidebar", "footer", "unknown"] = "main"
     snippet: str = ""
+    image_url: str | None = None
 
 
 class PageSnapshot(BaseModel):
@@ -98,6 +99,7 @@ class PageSnapshot(BaseModel):
     domain: str
     title: str = ""
     meta_description: str = ""
+    image_url: str | None = None
     page_hint: PageKind = "unknown"
     search_inputs: list[InteractiveElement] = Field(default_factory=list)
     navigation_links: list[InteractiveElement] = Field(default_factory=list)
@@ -165,6 +167,7 @@ class ExtractedRecord(BaseModel):
     data: dict[str, Any] = Field(default_factory=dict)
     raw_data: dict[str, Any] = Field(default_factory=dict)
     source_urls: list[str] = Field(default_factory=list)
+    image_url: str | None = None
     missing_fields: list[str] = Field(default_factory=list)
     validation_warnings: list[str] = Field(default_factory=list)
     extracted_at: datetime = Field(default_factory=_utcnow)

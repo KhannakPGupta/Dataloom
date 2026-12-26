@@ -194,6 +194,7 @@ def merge_and_validate_record(
     source_url: str,
     schema: DatasetSchema,
     sheet_name: str | None = None,
+    image_url: str | None = None,
 ) -> ExtractedRecord:
     """Merge listing + detail fields cleanly, validate types, and track missing values."""
     target_sheet = sheet_name or schema.primary_sheet
@@ -246,6 +247,8 @@ def merge_and_validate_record(
         else build_entity_key(merged_data, schema, canonical)
     )
 
+    resolved_image_url = image_url or (existing.image_url if existing else None)
+
     return ExtractedRecord(
         id=existing.id if existing else str(uuid4()),
         sheet_name=target_sheet,
@@ -253,6 +256,7 @@ def merge_and_validate_record(
         data=merged_data,
         raw_data=merged_raw,
         source_urls=urls,
+        image_url=resolved_image_url,
         missing_fields=missing_fields,
         validation_warnings=warnings,
         extracted_at=datetime.now(timezone.utc),

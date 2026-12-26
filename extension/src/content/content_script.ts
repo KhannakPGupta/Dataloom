@@ -334,6 +334,111 @@ function resolveHref(rawHref: string, baseUrl: string): string | null {
   }
 }
 
+const SKIP_IMAGE_RE =
+  /(?:logo|favicon|sprite|spacer|pixel|blank|placeholder|no[-_]?image|loading|spinner|badge|rating|star|icon|avatar|flag|\.svg(?:\?|$))/i;
+
+function pickValidImageUrl(raw: string | null | undefined, baseUrl: string): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith("data:") || trimmed.startsWith("blob:")) return null;
+  // Handle srcset-like comma lists by grabbing the first URL token
+  const firstToken = trimmed.split(",")[0].trim().split(/\s+/)[0];
+  const resolved = resolveHref(firstToken, baseUrl);
+  if (!resolved || SKIP_IMAGE_RE.test(resolved)) return null;
+  return resolved;
+}
+
+function getImgSrc(img: Element | null, baseUrl: string): string | null {
+  if (!img) return null;
+  const attrs = [
+    img.getAttribute("data-zoom-image"),
+    img.getAttribute("data-large-image"),
+    img.getAttribute("data-src"),
+    img.getAttribute("data-lazy-src"),
+    img.getAttribute("data-original"),
+    img.getAttribute("src"),
+    img.getAttribute("srcset"),
+  ];
+  for (const cand of attrs) {
+    const valid = pickValidImageUrl(cand, baseUrl);
+    if (valid) return valid;
+  }
+  return null;
+}
+
+function extractPrimaryImageUrl(doc: Document, pageUrl: string): string | null {
+  // 1. JSON-LD image on Product/Recipe/Event/Book/Article/RealEstateListing
+  for (const script of Array.from(doc.querySelectorAll('script[type="application/ld+json"]'))) {
+    try {
+      const parsed = JSON.parse(script.textContent || "");
+      const items = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.["@graph"])
+        ? parsed["@graph"]
+        : [parsed];
+      for (const item of items) {
+        if (!item || typeof item !== "object") continue;
+        const rec = item as Record<string, unknown>;
+        const rawType = String(rec["@type"] || "");
+        if (
+          rawType &&
+          !/(Product|Recipe|Event|Book|SoftwareApplication|Article|NewsArticle|RealEstateListing|Offer)/i.test(
+            rawType
+          )
+        ) {
+          continue;
+        }
+        const imgField = rec["image"];
+        const candidates: string[] = [];
+        if (typeof imgField === "string") {
+          candidates.push(imgField);
+        } else if (Array.isArray(imgField)) {
+          for (const entry of imgField) {
+            if (typeof entry === "string") candidates.push(entry);
+            else if (entry && typeof entry === "object" && "url" in entry) {
+              candidates.push(String((entry as Record<string, unknown>).url || ""));
+            }
+          }
+        } else if (imgField && typeof imgField === "object" && "url" in imgField) {
+          candidates.push(String((imgField as Record<string, unknown>).url || ""));
+        }
+        for (const c of candidates) {
+          const valid = pickValidImageUrl(c, pageUrl);
+          if (valid) return valid;
+        }
+      }
+    } catch {
+      // ignore malformed JSON-LD
+    }
+  }
+
+  // 2. OpenGraph / Twitter meta image
+  const metaImg =
+    doc.querySelector('meta[property="og:image:secure_url"]')?.getAttribute("content") ||
+    doc.querySelector('meta[property="og:image"]')?.getAttribute("content") ||
+    doc.querySelector('meta[name="twitter:image"]')?.getAttribute("content");
+  const validMeta = pickValidImageUrl(metaImg, pageUrl);
+  if (validMeta) return validMeta;
+
+  // 3. Primary product/item <img> inside main content area
+  const root =
+    doc.querySelector(
+      '.product.media, .product-media, .product-gallery, .gallery-placeholder, main, [role="main"], #maincontent, article'
+    ) || doc.body;
+  if (root) {
+    for (const img of Array.from(root.querySelectorAll("img"))) {
+      if (classifySection(img, doc) === "sidebar") continue;
+      const w = Number(img.getAttribute("width") || "0");
+      const h = Number(img.getAttribute("height") || "0");
+      if ((w > 0 && w < 48) || (h > 0 && h < 48)) continue;
+      const valid = getImgSrc(img, pageUrl);
+      if (valid) return valid;
+    }
+  }
+
+  return null;
+}
+
 function buildSnapshotFromDocument(
   doc: Document,
   pageUrl: string,
@@ -521,6 +626,9 @@ function buildSnapshotFromDocument(
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 280);
+    const cardImageUrl =
+      getImgSrc(el.querySelector("img"), pageUrl) ||
+      getImgSrc(card?.querySelector("img") || null, pageUrl);
 
     const existing = candidateByHref.get(href);
     if (existing) {
@@ -540,6 +648,9 @@ function buildSnapshotFromDocument(
       if (cardSnippet.length > existing.snippet.length) {
         existing.snippet = cardSnippet;
       }
+      if (!existing.image_url && cardImageUrl) {
+        existing.image_url = cardImageUrl;
+      }
       return;
     }
 
@@ -552,6 +663,7 @@ function buildSnapshotFromDocument(
         href,
         section,
         snippet: cardSnippet,
+        image_url: cardImageUrl,
       };
       candidateByHref.set(href, entry);
       candidateLinks.push(entry);
@@ -664,11 +776,14 @@ function buildSnapshotFromDocument(
     doc.querySelector('[data-infinite-scroll], .infinite-scroll, [aria-busy="true"]')
   );
 
+  const primaryImageUrl = extractPrimaryImageUrl(doc, pageUrl);
+
   return {
     url: pageUrl,
     domain,
     title,
     meta_description: metaDesc,
+    image_url: primaryImageUrl,
     page_hint: pageHint,
     search_inputs: searchInputs,
     navigation_links: navigationLinks,

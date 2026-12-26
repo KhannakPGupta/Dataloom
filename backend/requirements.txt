@@ -13,8 +13,9 @@ httpx==0.28.1
 # AI Provider (Google Gemini Free Tier)
 google-genai==1.14.0
 
-# Excel Export
+# Excel Export & Embedded Thumbnails
 openpyxl==3.1.5
+pillow==11.2.1
 
 # Testing
 pytest==8.3.5

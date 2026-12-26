@@ -16,7 +16,8 @@ interface ResultsExportViewProps {
   onDownload: (
     format: ExportFormat,
     filename: string,
-    autoForget: boolean
+    autoForget: boolean,
+    includeImages: boolean
   ) => Promise<void>;
   onUpdateCell: (
     recordId: string,
@@ -39,6 +40,7 @@ export function ResultsExportView({
 
   const [filename, setFilename] = useState(defaultName || "Dataloom_Export");
   const [autoForget, setAutoForget] = useState(true);
+  const [includeImages, setIncludeImages] = useState(true);
   const [showTable, setShowTable] = useState(false);
   const [exporting, setExporting] = useState<ExportFormat | null>(null);
   const [downloadStatus, setDownloadStatus] = useState<string | null>(null);
@@ -48,11 +50,13 @@ export function ResultsExportView({
     value: string;
   } | null>(null);
 
+  const imageCount = task.records.filter((r) => Boolean(r.image_url)).length;
+
   async function triggerExport(fmt: ExportFormat) {
     setExporting(fmt);
     setDownloadStatus(null);
     try {
-      await onDownload(fmt, filename, autoForget);
+      await onDownload(fmt, filename, autoForget, includeImages && imageCount > 0);
       if (!autoForget) {
         setDownloadStatus(`Saved ${filename}.${fmt} directly to your computer.`);
       }
@@ -88,15 +92,35 @@ export function ResultsExportView({
           <span className="text-xs font-semibold text-[#A64B2A] pl-2">.xlsx</span>
         </div>
 
-        <label className="flex items-center gap-2 text-[11px] text-[#6E5446] cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={autoForget}
-            onChange={(e) => setAutoForget(e.target.checked)}
-            className="accent-[#A64B2A] rounded"
-          />
-          <span>Clear data immediately after download</span>
-        </label>
+        <div className="space-y-1.5">
+          {imageCount > 0 && (
+            <label className="flex items-center gap-2 text-[11px] text-[#6E5446] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={includeImages}
+                onChange={(e) => setIncludeImages(e.target.checked)}
+                className="accent-[#A64B2A] rounded"
+              />
+              <span>
+                Include images in Excel{" "}
+                <span className="text-[#9A7E6E]">
+                  ({imageCount.toLocaleString()} found
+                  {task.records.length > 400 ? " · links" : ""})
+                </span>
+              </span>
+            </label>
+          )}
+
+          <label className="flex items-center gap-2 text-[11px] text-[#6E5446] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={autoForget}
+              onChange={(e) => setAutoForget(e.target.checked)}
+              className="accent-[#A64B2A] rounded"
+            />
+            <span>Clear data immediately after download</span>
+          </label>
+        </div>
 
         <button
           type="button"
@@ -106,7 +130,9 @@ export function ResultsExportView({
         >
           <Download className="w-3.5 h-3.5" />
           {exporting === "xlsx"
-            ? "Preparing Excel…"
+            ? includeImages && imageCount > 0
+              ? "Embedding images & building Excel…"
+              : "Preparing Excel…"
             : `Download Excel (${task.records.length.toLocaleString()} rows)`}
         </button>
 
@@ -172,6 +198,11 @@ export function ResultsExportView({
             <table className="w-full text-[11px] border-collapse">
               <thead className="bg-[#F4E8DC] text-[#4A382E] sticky top-0">
                 <tr>
+                  {imageCount > 0 && (
+                    <th className="text-left font-semibold px-2 py-2 whitespace-nowrap border-b border-[#E5D4C3] w-10">
+                      Img
+                    </th>
+                  )}
                   {visibleCols.map((col) => (
                     <th
                       key={col.key}
@@ -186,6 +217,20 @@ export function ResultsExportView({
               <tbody className="divide-y divide-[#F0E4D8]">
                 {previewRecords.map((rec) => (
                   <tr key={rec.id} className="hover:bg-[#FBF7F2]">
+                    {imageCount > 0 && (
+                      <td className="px-2 py-1.5 align-top">
+                        {rec.image_url ? (
+                          <img
+                            src={rec.image_url}
+                            alt=""
+                            loading="lazy"
+                            className="w-7 h-7 object-contain rounded border border-[#E5D4C3] bg-white"
+                          />
+                        ) : (
+                          <span className="text-[#C4ADA0]">—</span>
+                        )}
+                      </td>
+                    )}
                     {visibleCols.map((col) => {
                       const val = rec.data[col.key];
                       const displayVal = Array.isArray(val)

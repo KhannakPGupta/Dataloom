@@ -194,12 +194,14 @@ export const api = {
     taskId: string,
     format: ExportFormat,
     filename: string,
-    autoForget = false
+    autoForget = false,
+    includeImages = false
   ): Promise<{ bytes: ArrayBuffer; contentType: string; filename: string }> {
     const settings = await getExtensionSettings();
     const params = new URLSearchParams({
       format,
       auto_forget: String(autoForget),
+      include_images: String(includeImages),
     });
     if (filename.trim()) {
       params.set("filename", filename.trim());

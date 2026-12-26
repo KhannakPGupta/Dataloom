@@ -344,3 +344,80 @@ def test_excel_export_still_includes_rows_when_primary_sheet_differs_from_defaul
     assert ws.cell(row=2, column=2).value == "$38.99"
     wb.close()
 
+
+def test_excel_embeds_component_thumbnails_and_falls_back_cleanly_on_failed_fetch() -> None:
+    """Verify embedded JPEG thumbnails land in Column A with tall rows and graceful URL fallback."""
+    from PIL import Image as PILImage
+
+    # Generate an in-memory 240x180 PNG to verify Pillow resizing & Excel embedding offline
+    buf = io.BytesIO()
+    PILImage.new("RGBA", (240, 180), (166, 75, 42, 255)).save(buf, format="PNG")
+    sample_png = buf.getvalue()
+
+    def _fake_fetcher(url: str) -> bytes | None:
+        if "hose-1.jpg" in url:
+            return sample_png
+        return None  # Simulate broken/blocked image on row 2
+
+    schema = DatasetSchema(
+        dataset_name="Hydraulic_Hoses_With_Images",
+        primary_sheet="Hydraulic Hoses",
+        columns=[
+            ColumnSchema(key="product_name", label="Product Name", type="text", sheet_name="Hydraulic Hoses"),
+            ColumnSchema(key="price", label="Price", type="currency", sheet_name="Hydraulic Hoses"),
+            ColumnSchema(key="source_url", label="Source URL", type="url", sheet_name="Hydraulic Hoses"),
+        ],
+    )
+    records = [
+        ExtractedRecord(
+            id="img-1",
+            sheet_name="Hydraulic Hoses",
+            entity_key="code:118270",
+            image_url="https://cdn.partsasap.example/hose-1.jpg",
+            data={
+                "product_name": 'Hydraulic Hose 96" x 1/2"',
+                "price": "$38.99",
+                "source_url": "https://partsasap.example/hose-1",
+            },
+            source_urls=["https://partsasap.example/hose-1"],
+        ),
+        ExtractedRecord(
+            id="img-2",
+            sheet_name="Hydraulic Hoses",
+            entity_key="code:118271",
+            image_url="https://cdn.partsasap.example/broken.jpg",
+            data={
+                "product_name": 'Hydraulic Hose 60" x 1/2"',
+                "price": "$22.19",
+                "source_url": "https://partsasap.example/hose-2",
+            },
+            source_urls=["https://partsasap.example/hose-2"],
+        ),
+    ]
+
+    xlsx_bytes = build_xlsx_bytes(
+        schema=schema,
+        records=records,
+        include_images=True,
+        image_fetcher=_fake_fetcher,
+    )
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb["Hydraulic Hoses"]
+
+    # Column A should be "Image", Column B "Product Name"
+    assert ws.cell(row=1, column=1).value == "Image"
+    assert ws.cell(row=1, column=2).value == "Product Name"
+    assert ws.cell(row=2, column=2).value == 'Hydraulic Hose 96" x 1/2"'
+
+    # Row 2 has an embedded image thumbnail and increased row height
+    assert len(ws._images) == 1
+    assert ws._images[0].width <= 84
+    assert ws._images[0].height <= 84
+    assert ws.row_dimensions[2].height >= 74
+
+    # Row 3 had a failed image fetch -> graceful clickable hyperlink fallback
+    assert ws.cell(row=3, column=1).hyperlink is not None
+    assert ws.cell(row=3, column=1).hyperlink.target == "https://cdn.partsasap.example/broken.jpg"
+    wb.close()
+
+

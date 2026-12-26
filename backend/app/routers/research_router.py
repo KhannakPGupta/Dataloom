@@ -335,6 +335,7 @@ def export_research_task(
     format: ExportFormat = Query(default="xlsx"),
     filename: str | None = Query(default=None),
     auto_forget: bool = Query(default=False),
+    include_images: bool = Query(default=False),
     orchestrator: ResearchOrchestrator = Depends(get_orchestrator),
 ) -> Response:
     """Generate and stream .xlsx, .csv, or .json for immediate local computer download."""
@@ -365,10 +366,15 @@ def export_research_task(
             schema=state.schema_def,
             records=state.records,
             summary_meta=summary_meta,
+            include_images=include_images,
         )
         media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     elif format == "csv":
-        content = build_csv_bytes(schema=state.schema_def, records=state.records)
+        content = build_csv_bytes(
+            schema=state.schema_def,
+            records=state.records,
+            include_images=include_images,
+        )
         media_type = "text/csv; charset=utf-8"
     else:
         content = build_json_bytes(

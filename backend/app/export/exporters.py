@@ -1,16 +1,23 @@
-"""High-scale Excel (.xlsx), CSV, and JSON generators for Dataloom (supports 10,000+ rows)."""
+"""High-scale Excel (.xlsx), CSV, and JSON generators for Dataloom (supports 10,000+ rows & embedded thumbnails)."""
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import csv
 import io
+import ipaddress
 import json
 import re
+import time
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import Any, Callable, Literal
+from urllib.parse import urlparse
 
+import httpx
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
+from openpyxl.drawing.image import Image as OpenpyxlImage
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
+from PIL import Image as PILImage
 
 from app.models.research import ColumnSchema, DatasetSchema, ExtractedRecord
 
@@ -18,7 +25,14 @@ ExportFormat = Literal["xlsx", "csv", "json"]
 
 # Switch automatically to streaming write_only mode for large datasets (low RAM on free tier)
 _STREAMING_ROW_THRESHOLD = 500
+_MAX_EMBEDDED_IMAGES = 400
+_THUMBNAIL_MAX_PX = 84
+_IMAGE_FETCH_BUDGET_SECONDS = 22.0
+_MAX_IMAGE_BYTES = 4 * 1024 * 1024
 _WIDTH_SAMPLE_ROWS = 250
+
+_IMAGE_COL_TOKENS = ("image", "photo", "thumbnail", "picture")
+_IMG_COL_KEY = "__dataloom_image__"
 
 _INVALID_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 _INVALID_SHEET_CHARS = re.compile(r"[\[\]:*?/\\]+")
@@ -168,18 +182,143 @@ def _build_summary_rows(
     ]
 
 
+def _is_safe_public_image_url(url: str) -> bool:
+    """Allow only public http(s) URLs (blocks local/private network SSRF targets)."""
+    try:
+        parsed = urlparse(url.strip())
+    except Exception:
+        return False
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host in ("localhost", "127.0.0.1", "0.0.0.0", "::1"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+            return False
+    except ValueError:
+        pass
+    return True
+
+
+def _normalize_thumbnail_bytes(raw_bytes: bytes) -> tuple[bytes, int, int] | None:
+    """Convert any supported image (JPEG/PNG/WebP/GIF) into a crisp 84x84 JPEG thumbnail."""
+    try:
+        with PILImage.open(io.BytesIO(raw_bytes)) as img:
+            if img.mode in ("RGBA", "LA", "P"):
+                rgba = img.convert("RGBA")
+                bg = PILImage.new("RGB", rgba.size, (255, 255, 255))
+                bg.paste(rgba, mask=rgba.split()[-1])
+                rgb = bg
+            else:
+                rgb = img.convert("RGB")
+            rgb.thumbnail((_THUMBNAIL_MAX_PX, _THUMBNAIL_MAX_PX), PILImage.Resampling.LANCZOS)
+            w, h = rgb.size
+            buf = io.BytesIO()
+            rgb.save(buf, format="JPEG", quality=82, optimize=True)
+            return buf.getvalue(), w, h
+    except Exception:
+        return None
+
+
+def _default_fetch_image_bytes(client: httpx.Client, url: str) -> bytes | None:
+    if not _is_safe_public_image_url(url):
+        return None
+    try:
+        resp = client.get(url, follow_redirects=True)
+        if resp.status_code != 200:
+            return None
+        content = resp.content
+        if not content or len(content) > _MAX_IMAGE_BYTES:
+            return None
+        return content
+    except Exception:
+        return None
+
+
+def _fetch_thumbnails_parallel(
+    urls: list[str],
+    image_fetcher: Callable[[str], bytes | None] | None = None,
+) -> dict[str, tuple[bytes, int, int]]:
+    """Fetch & resize unique product thumbnails in parallel within a strict time budget."""
+    unique_urls: list[str] = []
+    seen: set[str] = set()
+    for u in urls:
+        clean = (u or "").strip()
+        if clean and clean not in seen:
+            seen.add(clean)
+            unique_urls.append(clean)
+    if not unique_urls:
+        return {}
+
+    deadline = time.monotonic() + _IMAGE_FETCH_BUDGET_SECONDS
+    results: dict[str, tuple[bytes, int, int]] = {}
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        ),
+        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+    }
+
+    with httpx.Client(timeout=5.0, headers=headers) as client:
+
+        def _worker(target_url: str) -> tuple[str, tuple[bytes, int, int] | None]:
+            if time.monotonic() > deadline:
+                return target_url, None
+            raw = (
+                image_fetcher(target_url)
+                if image_fetcher is not None
+                else _default_fetch_image_bytes(client, target_url)
+            )
+            if not raw:
+                return target_url, None
+            return target_url, _normalize_thumbnail_bytes(raw)
+
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            futures = [pool.submit(_worker, u) for u in unique_urls]
+            for fut in as_completed(futures):
+                try:
+                    u, thumb = fut.result()
+                    if thumb is not None:
+                        results[u] = thumb
+                except Exception:
+                    continue
+
+    return results
+
+
+def _find_image_column_key(columns: list[ColumnSchema]) -> str | None:
+    for col in columns:
+        if any(tok in col.key.lower() for tok in _IMAGE_COL_TOKENS):
+            return col.key
+    return None
+
+
+def _get_record_image_url(rec: ExtractedRecord, image_col_key: str | None) -> str | None:
+    if rec.image_url and _URL_RE.match(rec.image_url.strip()):
+        return rec.image_url.strip()
+    if image_col_key:
+        val = rec.data.get(image_col_key)
+        if isinstance(val, str) and _URL_RE.match(val.strip()):
+            return val.strip()
+    return None
+
+
 def _build_xlsx_streaming(
     *,
     schema: DatasetSchema,
     unique_records: list[ExtractedRecord],
     sheet_groups: list[tuple[str, list[ColumnSchema]]],
     summary_meta: dict[str, Any] | None,
+    include_images: bool = False,
 ) -> bytes:
     """Memory-efficient write_only Excel builder for 500 to 10,000+ rows."""
     wb = Workbook(write_only=True)
     used_titles: set[str] = set()
 
-    for raw_sheet_name, columns in sheet_groups:
+    for raw_sheet_name, base_columns in sheet_groups:
         title = sanitize_sheet_title(raw_sheet_name)
         while title in used_titles:
             title = sanitize_sheet_title(f"{title[:27]}_2")
@@ -194,6 +333,22 @@ def _build_xlsx_streaming(
                 if sanitize_sheet_title(rec.sheet_name or schema.primary_sheet) == title
                 or (raw_sheet_name == schema.primary_sheet and not rec.sheet_name)
             ]
+
+        existing_img_key = _find_image_column_key(base_columns)
+        has_any_img = include_images and any(
+            _get_record_image_url(r, existing_img_key) for r in sheet_records
+        )
+        columns = list(base_columns)
+        if has_any_img and not existing_img_key:
+            columns.insert(
+                0,
+                ColumnSchema(
+                    key=_IMG_COL_KEY,
+                    label="Image URL",
+                    type="url",
+                    sheet_name=raw_sheet_name,
+                ),
+            )
 
         ws = wb.create_sheet(title=title)
         ws.freeze_panes = "A2"
@@ -222,7 +377,12 @@ def _build_xlsx_streaming(
             is_zebra = row_idx % 2 == 1
             row_cells: list[WriteOnlyCell] = []
             for col in columns:
-                excel_val, is_link = _format_cell_for_excel(rec.data.get(col.key), col)
+                raw_val = (
+                    _get_record_image_url(rec, existing_img_key)
+                    if col.key == _IMG_COL_KEY
+                    else rec.data.get(col.key)
+                )
+                excel_val, is_link = _format_cell_for_excel(raw_val, col)
                 cell = WriteOnlyCell(ws, value=excel_val)
                 if is_zebra:
                     cell.fill = _ZEBRA_FILL
@@ -274,18 +434,40 @@ def build_xlsx_bytes(
     schema: DatasetSchema,
     records: list[ExtractedRecord],
     summary_meta: dict[str, Any] | None = None,
+    include_images: bool = False,
+    image_fetcher: Callable[[str], bytes | None] | None = None,
 ) -> bytes:
-    """Generate a formatted, multi-sheet Excel (.xlsx) workbook as raw bytes."""
+    """Generate a formatted, multi-sheet Excel (.xlsx) workbook with optional embedded thumbnails."""
     unique_records = _dedupe_records(records)
     sheet_groups = _group_columns_by_sheet(schema)
 
-    if len(unique_records) >= _STREAMING_ROW_THRESHOLD:
+    can_embed_images = include_images and len(unique_records) <= _MAX_EMBEDDED_IMAGES
+
+    if len(unique_records) >= _STREAMING_ROW_THRESHOLD or (
+        include_images and not can_embed_images
+    ):
         return _build_xlsx_streaming(
             schema=schema,
             unique_records=unique_records,
             sheet_groups=sheet_groups,
             summary_meta=summary_meta,
+            include_images=include_images,
         )
+
+    # Pre-fetch unique thumbnails in parallel when embedded images are requested
+    thumbnails: dict[str, tuple[bytes, int, int]] = {}
+    if can_embed_images:
+        urls_to_fetch: list[str] = []
+        for _, base_cols in sheet_groups:
+            img_key = _find_image_column_key(base_cols)
+            for rec in unique_records:
+                img_u = _get_record_image_url(rec, img_key)
+                if img_u:
+                    urls_to_fetch.append(img_u)
+        if urls_to_fetch:
+            thumbnails = _fetch_thumbnails_parallel(
+                urls_to_fetch, image_fetcher=image_fetcher
+            )
 
     wb = Workbook()
     default_ws = wb.active
@@ -294,11 +476,40 @@ def build_xlsx_bytes(
 
     used_titles: set[str] = set()
 
-    for raw_sheet_name, columns in sheet_groups:
+    for raw_sheet_name, base_columns in sheet_groups:
         title = sanitize_sheet_title(raw_sheet_name)
         while title in used_titles:
             title = sanitize_sheet_title(f"{title[:27]}_2")
         used_titles.add(title)
+
+        # Data rows for this sheet
+        if len(sheet_groups) == 1:
+            sheet_records = unique_records
+        else:
+            sheet_records = [
+                rec
+                for rec in unique_records
+                if sanitize_sheet_title(rec.sheet_name or schema.primary_sheet) == title
+                or (raw_sheet_name == schema.primary_sheet and not rec.sheet_name)
+            ]
+
+        existing_img_key = _find_image_column_key(base_columns)
+        has_any_img = can_embed_images and any(
+            _get_record_image_url(r, existing_img_key) for r in sheet_records
+        )
+        columns = list(base_columns)
+        embed_col_key = existing_img_key
+        if has_any_img and not existing_img_key:
+            embed_col_key = _IMG_COL_KEY
+            columns.insert(
+                0,
+                ColumnSchema(
+                    key=_IMG_COL_KEY,
+                    label="Image",
+                    type="url",
+                    sheet_name=raw_sheet_name,
+                ),
+            )
 
         ws = wb.create_sheet(title=title)
         ws.freeze_panes = "A2"
@@ -312,22 +523,40 @@ def build_xlsx_bytes(
             cell.alignment = _HEADER_ALIGN
             cell.border = _THIN_BORDER
 
-        # 2. Data rows for this sheet
-        if len(sheet_groups) == 1:
-            sheet_records = unique_records
-        else:
-            sheet_records = [
-                rec
-                for rec in unique_records
-                if sanitize_sheet_title(rec.sheet_name or schema.primary_sheet) == title
-                or (raw_sheet_name == schema.primary_sheet and not rec.sheet_name)
-            ]
-
+        # 2. Data rows + embedded thumbnails
+        image_col_idx: int | None = None
         for row_offset, rec in enumerate(sheet_records, start=2):
             max_lines = 1
+            row_has_embedded_thumb = False
             is_zebra = row_offset % 2 == 1
 
             for col_idx, col in enumerate(columns, start=1):
+                is_image_col = has_any_img and col.key == embed_col_key
+                if is_image_col:
+                    image_col_idx = col_idx
+                    img_url = _get_record_image_url(rec, existing_img_key)
+                    thumb = thumbnails.get(img_url) if img_url else None
+                    cell = ws.cell(row=row_offset, column=col_idx, value=None)
+                    cell.border = _THIN_BORDER
+                    if is_zebra:
+                        cell.fill = _ZEBRA_FILL
+
+                    if thumb is not None:
+                        jpeg_bytes, w, h = thumb
+                        xl_img = OpenpyxlImage(io.BytesIO(jpeg_bytes))
+                        xl_img.width = w
+                        xl_img.height = h
+                        anchor = f"{get_column_letter(col_idx)}{row_offset}"
+                        ws.add_image(xl_img, anchor)
+                        row_has_embedded_thumb = True
+                    elif img_url:
+                        # Graceful fallback to clickable URL if thumbnail fetch failed
+                        cell.value = img_url
+                        cell.hyperlink = img_url
+                        cell.font = _LINK_FONT
+                        cell.alignment = _LINK_ALIGN
+                    continue
+
                 excel_val, is_link = _format_cell_for_excel(rec.data.get(col.key), col)
                 cell = ws.cell(row=row_offset, column=col_idx, value=excel_val)
                 cell.border = _THIN_BORDER
@@ -352,10 +581,15 @@ def build_xlsx_bytes(
                     estimated_wraps = sum(max(1, (len(line) // 48) + 1) for line in lines)
                     max_lines = max(max_lines, min(estimated_wraps, 12))
 
-            ws.row_dimensions[row_offset].height = max(20, min(max_lines * 16 + 6, 210))
+            base_height = max(20, min(max_lines * 16 + 6, 210))
+            ws.row_dimensions[row_offset].height = (
+                max(base_height, 74) if row_has_embedded_thumb else base_height
+            )
 
         # 3. Auto-fit column widths & enable Excel header filters
         col_widths = _estimate_column_widths(columns, sheet_records)
+        if image_col_idx is not None:
+            col_widths[image_col_idx] = 15
         for col_idx, width in col_widths.items():
             ws.column_dimensions[get_column_letter(col_idx)].width = width
 
@@ -397,15 +631,25 @@ def build_csv_bytes(
     *,
     schema: DatasetSchema,
     records: list[ExtractedRecord],
+    include_images: bool = False,
 ) -> bytes:
     """Export records as UTF-8 CSV (with BOM so Excel displays currency symbols cleanly)."""
     unique_records = _dedupe_records(records)
+    existing_img_key = _find_image_column_key(schema.columns)
+    add_img_col = (
+        include_images
+        and not existing_img_key
+        and any(_get_record_image_url(r, None) for r in unique_records)
+    )
     buffer = io.StringIO()
     writer = csv.writer(buffer)
-    writer.writerow([col.label for col in schema.columns])
+    headers = (["Image URL"] if add_img_col else []) + [col.label for col in schema.columns]
+    writer.writerow(headers)
 
     for rec in unique_records:
         row: list[str] = []
+        if add_img_col:
+            row.append(_get_record_image_url(rec, None) or "")
         for col in schema.columns:
             val = rec.data.get(col.key)
             if val is None:
@@ -438,6 +682,7 @@ def build_json_bytes(
             {
                 "id": rec.id,
                 "sheet_name": rec.sheet_name,
+                "image_url": rec.image_url,
                 "data": rec.data,
                 "source_urls": rec.source_urls,
                 "missing_fields": rec.missing_fields,

@@ -59,6 +59,7 @@ class _TaskRuntime:
     visited_canonicals: set[str] = field(default_factory=set)
     queued_canonicals: set[str] = field(default_factory=set)
     listing_previews: dict[str, dict[str, Any]] = field(default_factory=dict)
+    listing_images: dict[str, str] = field(default_factory=dict)
     search_submitted: bool = False
     scroll_attempts: int = 0
     pending_paginate_handle: str | None = None
@@ -477,6 +478,12 @@ class ResearchOrchestrator:
                 relevance_reason=evaluation.reason,
             )
 
+            for link in page.candidate_links:
+                if link.href and link.image_url:
+                    l_canonical = canonicalize_url(link.href, base_url=page.url)
+                    if l_canonical not in rt.listing_images:
+                        rt.listing_images[l_canonical] = link.image_url
+
             for preview in evaluation.listing_previews:
                 p_canonical = canonicalize_url(preview.url, base_url=page.url)
                 rt.listing_previews[p_canonical] = self._map_preview_fields(
@@ -662,7 +669,21 @@ class ResearchOrchestrator:
             if v is not None:
                 combined_fields[k] = v
 
-        self._upsert_merged_record(rt, combined_fields, source_url=page.url)
+        resolved_image = page.image_url or rt.listing_images.get(canonical)
+        if resolved_image:
+            for col in state.schema_def.columns:
+                if (
+                    any(tok in col.key.lower() for tok in ("image", "photo", "thumbnail", "picture"))
+                    and not combined_fields.get(col.key)
+                ):
+                    combined_fields[col.key] = resolved_image
+
+        self._upsert_merged_record(
+            rt,
+            combined_fields,
+            source_url=page.url,
+            image_url=resolved_image,
+        )
         self._record_page_log(
             rt,
             url=page.url,
@@ -725,6 +746,7 @@ class ResearchOrchestrator:
         rt.state.pages.clear()
         rt.url_queue.clear()
         rt.listing_previews.clear()
+        rt.listing_images.clear()
         return True
 
     # --- Internal Helpers ---
@@ -862,12 +884,14 @@ class ResearchOrchestrator:
         raw_fields: dict[str, Any],
         *,
         source_url: str,
+        image_url: str | None = None,
     ) -> None:
         candidate = merge_and_validate_record(
             existing=None,
             new_raw_fields=raw_fields,
             source_url=source_url,
             schema=rt.state.schema_def,
+            image_url=image_url,
         )
         canonical_src = canonicalize_url(source_url)
 
@@ -882,6 +906,7 @@ class ResearchOrchestrator:
                     new_raw_fields=raw_fields,
                     source_url=source_url,
                     schema=rt.state.schema_def,
+                    image_url=image_url,
                 )
                 return
 

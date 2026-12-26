@@ -292,12 +292,19 @@ export function App() {
   async function handleDownload(
     format: ExportFormat,
     filename: string,
-    autoForget: boolean
+    autoForget: boolean,
+    includeImages: boolean
   ) {
     if (!task) return;
     const recordCount = task.records.length;
 
-    const result = await api.fetchExportBytes(task.id, format, filename, autoForget);
+    const result = await api.fetchExportBytes(
+      task.id,
+      format,
+      filename,
+      autoForget,
+      includeImages
+    );
     const blob = new Blob([result.bytes], { type: result.contentType });
     const blobUrl = URL.createObjectURL(blob);
 
