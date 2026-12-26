@@ -3,18 +3,24 @@
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import urlparse
 from uuid import uuid4
 
 from app.config import Settings
 from app.engine.blueprint import (
     _is_likely_detail_page,
+    _normalize_keywords,
     evaluate_listing_with_blueprint,
     extract_record_with_blueprint,
     learn_detail_url_substrings,
     pick_next_pagination_control,
     refine_blueprint_from_sample,
 )
-from app.engine.llm_client import LLMClient
+from app.engine.llm_client import (
+    BorderlineCandidate,
+    LLMClient,
+    _keyword_match_score,
+)
 from app.engine.normalizer import (
     canonicalize_url,
     extract_domain,
@@ -36,10 +42,41 @@ from app.models.research import (
 
 # Cap per-task Gemini fallback calls for rare outlier pages so 1,000-row jobs stay quota-safe
 _MAX_AI_OUTLIER_FALLBACKS = 5
+# Cap batched semantic verification calls for ambiguous titles (~40 items/call = up to 320 borderline items)
+_MAX_AI_BORDERLINE_BATCHES = 8
+_BORDERLINE_FLUSH_SIZE = 30
 
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _detect_trusted_category_prefix(
+    initial_page: PageSnapshot, plan_keywords: list[str]
+) -> str | None:
+    """Detect when the user starts directly inside a dedicated category page matching their topic."""
+    if initial_page.page_hint != "listing":
+        return None
+    parsed = urlparse(initial_page.url)
+    path_low = (parsed.path or "/").lower()
+    query_low = (parsed.query or "").lower()
+    if path_low in ("", "/", "/index.html"):
+        return None
+    if any(tok in path_low for tok in ("/search", "/catalogsearch")) or any(
+        tok in query_low for tok in ("q=", "query=", "search=", "s=", "keyword=")
+    ):
+        return None
+
+    keywords = _normalize_keywords(plan_keywords)
+    if not keywords:
+        return None
+    min_m = max(1, min(len(keywords), 2 if len(keywords) >= 2 else 1))
+    slug_and_title = f"{path_low.replace('-', ' ').replace('/', ' ')} {initial_page.title}"
+    score, _ = _keyword_match_score(slug_and_title, keywords)
+    if score >= min_m:
+        base_path = parsed.path.rstrip("/")
+        return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}{base_path}"
+    return None
 
 
 @dataclass
@@ -52,8 +89,13 @@ class _TaskRuntime:
     supports_batch: bool = False
     batch_size: int = 12
     blueprint: SiteExtractionBlueprint | None = None
+    trusted_category_prefix: str | None = None
     listing_url_patterns: list[str] = field(default_factory=list)
     ai_fallback_calls: int = 0
+    borderline_ai_calls: int = 0
+    borderline_buffer: list[BorderlineCandidate] = field(default_factory=list)
+    borderline_seen_canonicals: set[str] = field(default_factory=set)
+    semantically_approved: set[str] = field(default_factory=set)
     url_queue: list[str] = field(default_factory=list)
     queued_page_types: dict[str, str] = field(default_factory=dict)
     visited_canonicals: set[str] = field(default_factory=set)
@@ -154,12 +196,16 @@ class ResearchOrchestrator:
             ),
         )
         state.stats.ai_calls_used = 1  # Plan call
+        trusted_prefix = _detect_trusted_category_prefix(
+            initial_page, plan_output.plan.topic_keywords
+        )
         self._sessions[state.id] = _TaskRuntime(
             state=state,
             initial_page=initial_page,
             llm=active_llm,
             supports_batch=supports_batch,
-            batch_size=max(1, min(batch_size, 12)),
+            batch_size=max(1, min(batch_size, 20)),
+            trusted_category_prefix=trusted_prefix,
         )
         return state
 
@@ -426,11 +472,16 @@ class ResearchOrchestrator:
         evaluation = None
         used_blueprint_eval = False
         if rt.blueprint is not None:
+            is_trusted_cat = bool(
+                rt.trusted_category_prefix
+                and canonical.startswith(rt.trusted_category_prefix)
+            )
             evaluation = evaluate_listing_with_blueprint(
                 rt.blueprint,
                 state.research_plan,
                 page,
                 visited_canonicals=rt.visited_canonicals | rt.queued_canonicals,
+                trusted_category=is_trusted_cat,
             )
             if evaluation is not None:
                 used_blueprint_eval = True
@@ -523,6 +574,27 @@ class ResearchOrchestrator:
                         status="queued",
                     )
 
+            # Queue ambiguous/synonym borderline candidates for batched strict AI verification
+            for cand in evaluation.borderline_links:
+                b_full = canonicalize_url(cand.url, base_url=page.url)
+                if not same_domain(b_full, state.domain):
+                    continue
+                if (
+                    b_full not in rt.visited_canonicals
+                    and b_full not in rt.queued_canonicals
+                    and b_full not in rt.borderline_seen_canonicals
+                ):
+                    rt.borderline_seen_canonicals.add(b_full)
+                    rt.borderline_buffer.append(
+                        BorderlineCandidate(
+                            url=b_full,
+                            title=cand.title,
+                            snippet=cand.snippet,
+                        )
+                    )
+            if len(rt.borderline_buffer) >= _BORDERLINE_FLUSH_SIZE:
+                self._flush_borderline_buffer(rt)
+
             # Safety net: if an LLM evaluation found relevant items on a listing page
             # (e.g. Page 1) but omitted pagination or echoed the current URL, fall back
             # to deterministic pagination discovery so we never stop after Page 1!
@@ -601,6 +673,7 @@ class ResearchOrchestrator:
                 state.schema_def,
                 page,
                 pre_verified=pre_verified,
+                semantically_approved=(canonical in rt.semantically_approved),
             )
             # Count how many non-URL fields were populated; if a rich page with >=3 columns
             # only filled <=1 field (e.g. just the page title), fall back to LLM cleanly.
@@ -747,7 +820,73 @@ class ResearchOrchestrator:
         rt.url_queue.clear()
         rt.listing_previews.clear()
         rt.listing_images.clear()
+        rt.borderline_buffer.clear()
+        rt.borderline_seen_canonicals.clear()
+        rt.semantically_approved.clear()
         return True
+
+    def _flush_borderline_buffer(self, rt: _TaskRuntime) -> int:
+        """Verify buffered ambiguous links in one compact AI batch (strict precision)."""
+        if not rt.borderline_buffer:
+            return 0
+        state = rt.state
+        batch = rt.borderline_buffer[:40]
+        del rt.borderline_buffer[:40]
+
+        approved_urls: list[str] = []
+        has_semantic_verifier = (
+            type(rt.llm).classify_borderline_links is not LLMClient.classify_borderline_links
+        )
+        if has_semantic_verifier and rt.borderline_ai_calls < _MAX_AI_BORDERLINE_BATCHES:
+            rt.borderline_ai_calls += 1
+            try:
+                approved_urls = rt.llm.classify_borderline_links(
+                    state.objective,
+                    state.research_plan,
+                    batch,
+                )
+                state.stats.ai_calls_used += 1
+            except Exception:
+                approved_urls = []
+
+        approved_set = {canonicalize_url(u) for u in approved_urls}
+        queued_now = 0
+        for cand in batch:
+            c_url = canonicalize_url(cand.url)
+            if c_url in approved_set:
+                if (
+                    same_domain(c_url, state.domain)
+                    and c_url not in rt.visited_canonicals
+                    and c_url not in rt.queued_canonicals
+                ):
+                    rt.url_queue.append(c_url)
+                    rt.queued_canonicals.add(c_url)
+                    rt.queued_page_types[c_url] = "detail"
+                    rt.semantically_approved.add(c_url)
+                    state.stats.relevant_found += 1
+                    queued_now += 1
+                    self._record_page_log(
+                        rt,
+                        url=c_url,
+                        canonical=c_url,
+                        page_type="detail",
+                        status="queued",
+                        relevance_reason="Approved by semantic borderline verifier.",
+                    )
+            else:
+                if c_url not in rt.visited_canonicals:
+                    state.stats.pages_skipped += 1
+                    self._record_page_log(
+                        rt,
+                        url=c_url,
+                        canonical=c_url,
+                        page_type="irrelevant",
+                        status="skipped",
+                        relevance_reason=(
+                            f"Semantic verifier rejected borderline item '{cand.title or c_url}'."
+                        ),
+                    )
+        return queued_now
 
     # --- Internal Helpers ---
 
@@ -857,6 +996,13 @@ class ResearchOrchestrator:
                 target_handle=handle_to_click,
                 reason="Clicking Load More / Next button to fetch additional results.",
             )
+
+        # Before finishing, flush any remaining buffered borderline titles through the
+        # strict semantic verifier so genuine renamed/synonym items are never missed!
+        if rt.borderline_buffer:
+            newly_approved = self._flush_borderline_buffer(rt)
+            if newly_approved > 0 or rt.url_queue:
+                return self._decide_next_action(rt)
 
         state.status = "completed"
         state.completed_at = _utcnow()

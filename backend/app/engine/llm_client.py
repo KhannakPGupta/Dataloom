@@ -40,12 +40,21 @@ class ListingPreview(BaseModel):
     fields: dict[str, Any] = Field(default_factory=dict)
 
 
+class BorderlineCandidate(BaseModel):
+    """Ambiguous listing link queued for batched semantic verification."""
+
+    url: str
+    title: str = ""
+    snippet: str = ""
+
+
 class PageEvaluation(BaseModel):
     page_kind: PageKind
     is_relevant: bool
     reason: str
     relevant_urls: list[str] = Field(default_factory=list)
     skipped_links: list[SkippedLink] = Field(default_factory=list)
+    borderline_links: list[BorderlineCandidate] = Field(default_factory=list)
     listing_previews: list[ListingPreview] = Field(default_factory=list)
     pagination_url: str | None = None
     pagination_handle: str | None = None
@@ -99,6 +108,15 @@ class LLMClient(ABC):
         """Learn reusable site-specific extraction rules from a sample detail page."""
         raise NotImplementedError
 
+    def classify_borderline_links(
+        self,
+        objective: str,
+        plan: ResearchPlan,
+        candidates: list[BorderlineCandidate],
+    ) -> list[str]:
+        """Semantically verify a batch of ambiguous candidate links (strict precision)."""
+        return []
+
 
 # =====================================================================
 # 1. GOOGLE GEMINI CLIENT (Free Tier Compatible, Strict Structured JSON)
@@ -138,7 +156,15 @@ class _GeminiBlueprintOutput(BaseModel):
     """Gemini-safe structured output for learning a reusable site extraction blueprint."""
 
     relevance_keywords: list[str] = Field(default_factory=list)
+    synonym_phrases: list[str] = Field(default_factory=list)
+    exclude_keywords: list[str] = Field(default_factory=list)
     field_rules: list[FieldExtractionRule] = Field(default_factory=list)
+
+
+class _GeminiBorderlineOutput(BaseModel):
+    """Gemini-safe structured output for strict semantic filtering of ambiguous items."""
+
+    approved_urls: list[str] = Field(default_factory=list)
 
 
 def _extract_retry_delay_seconds(err_msg: str, attempt: int) -> float:
@@ -437,6 +463,12 @@ class GeminiLLMClient(LLMClient):
             "Set relevance_keywords to ONLY the 1-3 core defining words of the target item itself "
             "(e.g. ['hydraulic', 'hose'] or ['paneer']), NOT related accessories, NOT spec labels "
             "like 'PSI'/'NPT', and NOT broad modifiers like 'universal', 'part', or 'fits'. "
+            "Set synonym_phrases to 0-5 genuine alternative names for the EXACT SAME item "
+            "(e.g. ['hose assembly', 'flex hose', 'pressure hose'] — NEVER accessories or parent categories). "
+            "Set exclude_keywords to 5-15 concrete nouns for commonly confused accessories, sister parts, "
+            "or unrelated categories that MUST be rejected when they are the item's main product type "
+            "(e.g. for hydraulic hoses: ['tube', 'coupler', 'coupling', 'adapter', 'fitting', 'cylinder', "
+            "'bushing', 'manifold', 'o-ring', 'seal', 'clamp', 'reel', 'crimper', 'valve', 'pump', 'kit']). "
             "Never invent fake rules."
         )
         structured_keys: list[str] = []
@@ -467,9 +499,51 @@ class GeminiLLMClient(LLMClient):
         return SiteExtractionBlueprint(
             domain=snapshot.domain,
             relevance_keywords=raw.relevance_keywords or plan.topic_keywords,
+            synonym_phrases=raw.synonym_phrases,
+            exclude_keywords=raw.exclude_keywords,
             field_rules=raw.field_rules,
             learned_from_urls=[snapshot.url],
         )
+
+    def classify_borderline_links(
+        self,
+        objective: str,
+        plan: ResearchPlan,
+        candidates: list[BorderlineCandidate],
+    ) -> list[str]:
+        if not candidates:
+            return []
+        system_prompt = (
+            "You are Dataloom's strict semantic precision filter. "
+            "You are given a user's exact research objective and a batch of ambiguous candidate items "
+            "found on a website whose titles did not strictly contain every keyword. "
+            "Return in `approved_urls` ONLY the URLs of items that genuinely ARE what the user asked for "
+            "(for example, valid synonyms, shortened titles, or specific models of the exact target item). "
+            "STRICTLY REJECT accessories, fittings, tubes/rigid lines when hoses were asked, couplers, "
+            "adapters, cylinders, bushings, kits, tools, unrelated sister categories, or items that merely "
+            "say 'fits <target>' or mention the topic in passing. When in doubt, REJECT."
+        )
+        payload = {
+            "objective": objective,
+            "target_entity": plan.target_entity,
+            "inclusion_criteria": plan.inclusion_criteria,
+            "exclusion_criteria": plan.exclusion_criteria,
+            "candidates": [
+                {
+                    "url": c.url,
+                    "title": c.title[:160],
+                    "snippet": c.snippet[:160],
+                }
+                for c in candidates[:40]
+            ],
+        }
+        raw: _GeminiBorderlineOutput = self._generate_structured(
+            system_instruction=system_prompt,
+            user_payload=payload,
+            response_model=_GeminiBorderlineOutput,
+        )
+        allowed = {c.url for c in candidates}
+        return [u for u in raw.approved_urls if u in allowed]
 
 
 # =====================================================================

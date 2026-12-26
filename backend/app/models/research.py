@@ -129,6 +129,8 @@ class SiteExtractionBlueprint(BaseModel):
     detail_url_substrings: list[str] = Field(default_factory=list)
     exclude_url_substrings: list[str] = Field(default_factory=list)
     relevance_keywords: list[str] = Field(default_factory=list)
+    synonym_phrases: list[str] = Field(default_factory=list)
+    exclude_keywords: list[str] = Field(default_factory=list)
     field_rules: list[FieldExtractionRule] = Field(default_factory=list)
     learned_from_urls: list[str] = Field(default_factory=list)
 

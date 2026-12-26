@@ -800,7 +800,222 @@ def test_blueprint_strict_accuracy_rejects_tubes_and_fits_couplers() -> None:
     ev = evaluate_listing_with_blueprint(bp, plan, snap, visited_canonicals=set())
     assert ev is not None
     assert ev.relevant_urls == ["https://partsasap.example/products/hydraulic-hose-96"]
+    assert len(ev.skipped_links) == 1  # quick coupler (0 matches)
+    assert len(ev.borderline_links) == 2  # tube & cylinder flagged borderline only when exclude_keywords is empty
+
+
+def test_semantic_layer_keeps_synonyms_and_borderline_while_blocking_accessories() -> None:
+    """Verify 3-layer accuracy:
+    - Keeps exact matches (even 'Hydraulic Hose ... with Brass Fittings')
+    - Keeps learned synonyms ('2-Wire Hose Assembly') with 0 AI calls
+    - Strictly rejects accessories ('Hydraulic Hose Clamp', 'Hydraulic Hose Reel', 'Hydraulic Tube', 'Quick Coupler')
+    - Verifies borderline items ('Hydraulic Flex Line 4000 PSI' vs 'Hydraulic Steering Valve') in one AI batch
+    """
+    from app.engine.blueprint import evaluate_listing_with_blueprint
+    from app.models.research import InteractiveElement
+
+    bp = SiteExtractionBlueprint(
+        domain="partsasap.example",
+        detail_url_substrings=["/products/"],
+        relevance_keywords=["hydraulic", "hose"],
+        synonym_phrases=["hose assembly", "flex hose"],
+        exclude_keywords=["tube", "coupler", "coupling", "clamp", "reel", "fitting", "cylinder"],
+    )
+    plan = ResearchPlan(
+        objective_summary="Find all hydraulic hoses",
+        target_entity="hydraulic hoses",
+        topic_keywords=["hydraulic", "hose"],
+    )
+    snap = PageSnapshot(
+        url="https://partsasap.example/catalogsearch/result/?p=2&q=hydraulic+hose",
+        domain="partsasap.example",
+        title="Search Results Page 2",
+        page_hint="listing",
+        candidate_links=[
+            # 1. Exact match WITH excluded word after 'with' -> MUST KEEP
+            InteractiveElement(
+                handle="l1",
+                text='Hydraulic Hose 96" x 1/2" with Brass Fittings',
+                href="https://partsasap.example/products/hose-96",
+                snippet="$38.99",
+                section="main",
+            ),
+            # 2. Learned synonym (missing word 'hydraulic') -> MUST KEEP locally
+            InteractiveElement(
+                handle="l2",
+                text='1/2" x 48" 2-Wire Hose Assembly 4000 PSI',
+                href="https://partsasap.example/products/hose-assembly-48",
+                snippet="$27.50",
+                section="main",
+            ),
+            # 3. Accessory containing BOTH 'hydraulic' and 'hose' -> MUST REJECT strictly!
+            InteractiveElement(
+                handle="l3",
+                text='Hydraulic Hose Clamp 1/2" Heavy Duty',
+                href="https://partsasap.example/products/hose-clamp-12",
+                snippet="$4.99",
+                section="main",
+            ),
+            # 4. Reel containing BOTH 'hydraulic' and 'hose' -> MUST REJECT strictly!
+            InteractiveElement(
+                handle="l4",
+                text="Hydraulic Hose Reel 50ft Retractable",
+                href="https://partsasap.example/products/hose-reel-50",
+                snippet="$249.00",
+                section="main",
+            ),
+            # 5. Tube -> MUST REJECT strictly!
+            InteractiveElement(
+                handle="l5",
+                text="Used Self-Leveling Hydraulic Tube to Bucket Tip Link",
+                href="https://partsasap.example/products/hydraulic-tube-466194",
+                snippet="$49.00",
+                section="main",
+            ),
+            # 6. Ambiguous / renamed real hose (no 'hose' word, not excluded) -> BORDERLINE for AI!
+            InteractiveElement(
+                handle="l6",
+                text='1/2" x 72" High-Pressure Hydraulic Flex Line 4000 PSI',
+                href="https://partsasap.example/products/flex-line-72",
+                snippet="$34.00",
+                section="main",
+            ),
+        ],
+    )
+
+    ev = evaluate_listing_with_blueprint(bp, plan, snap, visited_canonicals=set())
+    assert ev is not None
+    assert ev.relevant_urls == [
+        "https://partsasap.example/products/hose-96",
+        "https://partsasap.example/products/hose-assembly-48",
+    ]
+    # Borderline holds ONLY the ambiguous non-excluded flex line (clamp/reel/tube were strictly rejected!)
+    assert [b.url for b in ev.borderline_links] == [
+        "https://partsasap.example/products/flex-line-72"
+    ]
     assert len(ev.skipped_links) == 3
+
+
+def test_orchestrator_flushes_borderline_items_through_semantic_verifier() -> None:
+    """End-to-end: orchestrator batches ambiguous titles to classify_borderline_links,
+    extracts only the strictly approved item, and skips rejected borderline items!
+    """
+
+    class _SemanticMockLLM(MockLLMClient):
+        def __init__(self) -> None:
+            self.borderline_batches = 0
+
+        def synthesize_blueprint(self, objective, plan, schema, snapshot, sample_fields):
+            bp = super().synthesize_blueprint(objective, plan, schema, snapshot, sample_fields)
+            bp.relevance_keywords = ["hydraulic", "hose"]
+            bp.exclude_keywords = ["tube", "coupler", "clamp", "reel"]
+            return bp
+
+        def classify_borderline_links(self, objective, plan, candidates):
+            self.borderline_batches += 1
+            # Strictly approve only the genuine flex line, reject the steering unit
+            return [c.url for c in candidates if "flex line" in c.title.lower()]
+
+    llm = _SemanticMockLLM()
+    app = create_app(Settings(_env_file=None, llm_provider="mock"), llm_client=llm)
+    client = TestClient(app)
+    domain = "partsasap.example"
+
+    plan = client.post(
+        "/api/v1/research/plan",
+        json={
+            "objective": "Find all hydraulic hoses and collect product names and prices.",
+            "initial_page": {
+                "url": f"https://{domain}/catalogsearch/result/?q=hydraulic+hose",
+                "domain": domain,
+                "title": "Search Results Page 1",
+                "page_hint": "listing",
+                "candidate_links": [
+                    {
+                        "handle": "p1",
+                        "text": 'Hydraulic Hose 96" x 1/2"',
+                        "href": f"https://{domain}/products/hose-1",
+                        "snippet": "$38.99",
+                        "section": "main",
+                    }
+                ],
+                "pagination_controls": [
+                    {
+                        "handle": "pg2",
+                        "role": "pagination",
+                        "text": "Next",
+                        "href": f"https://{domain}/catalogsearch/result/?p=2&q=hydraulic+hose",
+                        "section": "main",
+                    }
+                ],
+            },
+            "supports_batch": True,
+            "batch_size": 12,
+        },
+    ).json()
+    task_id = plan["id"]
+
+    pages = {
+        f"https://{domain}/products/hose-1": {
+            "url": f"https://{domain}/products/hose-1",
+            "domain": domain,
+            "title": 'Hydraulic Hose 96" x 1/2"',
+            "page_hint": "detail",
+            "main_text": 'Hydraulic Hose 96" x 1/2"\nPrice: $38.99',
+        },
+        f"https://{domain}/catalogsearch/result?p=2&q=hydraulic+hose": {
+            "url": f"https://{domain}/catalogsearch/result?p=2&q=hydraulic+hose",
+            "domain": domain,
+            "title": "Search Results Page 2",
+            "page_hint": "listing",
+            "candidate_links": [
+                {
+                    "handle": "b1",
+                    "text": '1/2" x 72" High-Pressure Hydraulic Flex Line 4000 PSI',
+                    "href": f"https://{domain}/products/flex-line-72",
+                    "snippet": "$34.00",
+                    "section": "main",
+                },
+                {
+                    "handle": "b2",
+                    "text": "Hydraulic Steering Orbitrol Unit",
+                    "href": f"https://{domain}/products/steering-unit",
+                    "snippet": "$210.00",
+                    "section": "main",
+                },
+                {
+                    "handle": "x1",
+                    "text": "Hydraulic Hose Clamp 1/2\"",
+                    "href": f"https://{domain}/products/hose-clamp",
+                    "snippet": "$4.99",
+                    "section": "main",
+                },
+            ],
+        },
+        f"https://{domain}/products/flex-line-72": {
+            "url": f"https://{domain}/products/flex-line-72",
+            "domain": domain,
+            "title": '1/2" x 72" High-Pressure Hydraulic Flex Line 4000 PSI',
+            "page_hint": "detail",
+            "main_text": '1/2" x 72" High-Pressure Hydraulic Flex Line 4000 PSI\nPrice: $34.00',
+        },
+    }
+
+    step = client.post(f"/api/v1/research/{task_id}/start").json()
+    while step["next_action"]["action_type"] not in ("finish", "pause_for_user"):
+        act = step["next_action"]
+        if act["action_type"] == "batch_navigate":
+            items = [{"page": pages[u]} for u in act["batch_urls"]]
+            step = client.post(f"/api/v1/research/{task_id}/step-batch", json={"items": items}).json()
+        else:
+            step = client.post(f"/api/v1/research/{task_id}/step", json={"page": pages[act["target_url"]]}).json()
+
+    assert llm.borderline_batches == 1
+    names = [r["data"]["product_name"] for r in step["task"]["records"]]
+    assert 'Hydraulic Hose 96" x 1/2"' in names
+    assert '1/2" x 72" High-Pressure Hydraulic Flex Line 4000 PSI' in names
+    assert len(names) == 2  # Steering unit & clamp strictly excluded!
+
 
 
 

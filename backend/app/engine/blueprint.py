@@ -6,6 +6,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from app.engine.llm_client import (
+    BorderlineCandidate,
     ExtractionResult,
     ListingPreview,
     PageEvaluation,
@@ -109,14 +110,67 @@ def _normalize_keywords(raw_keywords: list[str]) -> list[str]:
     return out or raw_keywords
 
 
+def _matches_any_synonym(haystack: str, synonym_phrases: list[str]) -> str | None:
+    """Return the matched synonym phrase when ALL tokens of a learned synonym appear."""
+    if not synonym_phrases:
+        return None
+    low = haystack.lower()
+    for phrase in synonym_phrases:
+        tokens = _normalize_keywords([phrase])
+        if not tokens:
+            continue
+        if all(re.search(rf"\b{re.escape(t)}s?\b", low) for t in tokens):
+            return phrase
+    return None
+
+
+def _find_excluded_noun(
+    clean_title: str,
+    exclude_keywords: list[str],
+    positive_keywords: list[str],
+) -> str | None:
+    """Check whether clean_title describes an excluded accessory/sister part.
+
+    If a title has 'with ...' (e.g. 'Hydraulic Hose with Brass Fittings') and the text
+    BEFORE 'with' already matches the core positive keywords, ignore trailing 'with ...'
+    attachments while still strictly rejecting 'Hydraulic Hose Clamp', 'Quick Coupler',
+    'Hydraulic Tube', etc.
+    """
+    if not clean_title or not exclude_keywords:
+        return None
+
+    pos_set = {k.lower() for k in positive_keywords}
+    subject = clean_title
+    with_match = re.search(r"\b(?:with|w/)\b", clean_title, flags=re.IGNORECASE)
+    if with_match:
+        before_with = clean_title[: with_match.start()].strip()
+        if before_with and positive_keywords:
+            min_m = max(1, min(len(positive_keywords), 2 if len(positive_keywords) >= 2 else 1))
+            sc, _ = _keyword_match_score(before_with, positive_keywords)
+            if sc >= min_m:
+                subject = before_with
+
+    for raw_ex in exclude_keywords:
+        ex = raw_ex.strip().lower()
+        if len(ex) < 2 or ex in pos_set:
+            continue
+        pattern = rf"\b{re.escape(ex)}(?:s|es)?\b"
+        if re.search(pattern, subject, flags=re.IGNORECASE):
+            return raw_ex
+    return None
+
+
 def evaluate_listing_with_blueprint(
     blueprint: SiteExtractionBlueprint,
     plan: ResearchPlan,
     snapshot: PageSnapshot,
     *,
     visited_canonicals: set[str] | None = None,
+    trusted_category: bool = False,
 ) -> PageEvaluation | None:
-    """Deterministically evaluate a listing/pagination page using learned site patterns."""
+    """Deterministically evaluate a listing/pagination page using learned site patterns,
+    strict exclusions, synonyms, and a borderline queue for batched AI semantic verification.
+    """
     keywords = _normalize_keywords(blueprint.relevance_keywords or plan.topic_keywords)
     if not keywords:
         return None
@@ -134,8 +188,19 @@ def evaluate_listing_with_blueprint(
 
     relevant_urls: list[str] = []
     skipped_links: list[SkippedLink] = []
+    borderline_links: list[BorderlineCandidate] = []
     previews: list[ListingPreview] = []
     min_matches = max(1, min(len(keywords), 2 if len(keywords) >= 2 else 1))
+
+    def _add_preview(link_href: str, link_text: str, link_snippet: str) -> None:
+        preview_fields: dict[str, Any] = {}
+        if link_text.strip():
+            preview_fields["__title__"] = link_text.strip()
+        price_match = _PRICE_RE.search(f"{link_text} {link_snippet}")
+        if price_match:
+            preview_fields["__price__"] = price_match.group(0)
+        if preview_fields:
+            previews.append(ListingPreview(url=link_href, fields=preview_fields))
 
     for link in snapshot.candidate_links:
         if not link.href:
@@ -155,6 +220,20 @@ def evaluate_listing_with_blueprint(
             continue
 
         clean_title = _strip_compatibility_clause(link.text.strip())
+
+        # Layer 1: Strict exclusion of accessories / sister categories (0 AI calls)
+        excluded_hit = _find_excluded_noun(
+            clean_title, blueprint.exclude_keywords, keywords
+        )
+        if excluded_hit:
+            skipped_links.append(
+                SkippedLink(
+                    url=link.href,
+                    reason=f"Excluded non-matching category item ('{excluded_hit}') in '{link.text}'.",
+                )
+            )
+            continue
+
         # Score primarily on the product's own title + URL so card boilerplate ('fits ...')
         # does not pull in unrelated accessories; include snippet only when title is tiny.
         if len(clean_title) >= 12:
@@ -162,18 +241,43 @@ def evaluate_listing_with_blueprint(
         else:
             haystack = f"{clean_title} {_strip_compatibility_clause(link.snippet)} {link.href}"
         score, matched = _keyword_match_score(haystack, keywords)
+        synonym_hit = (
+            _matches_any_synonym(haystack, blueprint.synonym_phrases)
+            if score < min_matches
+            else None
+        )
 
-        if score >= min_matches:
+        # Layer 2: Clear positive match (exact keywords OR learned genuine synonym)
+        if score >= min_matches or synonym_hit is not None:
             if link.href not in relevant_urls:
                 relevant_urls.append(link.href)
-            preview_fields: dict[str, Any] = {}
-            if link.text.strip():
-                preview_fields["__title__"] = link.text.strip()
-            price_match = _PRICE_RE.search(f"{link.text} {link.snippet}")
-            if price_match:
-                preview_fields["__price__"] = price_match.group(0)
-            if preview_fields:
-                previews.append(ListingPreview(url=link.href, fields=preview_fields))
+            _add_preview(link.href, link.text, link.snippet)
+            continue
+
+        # Layer 3: Ambiguous / shortened-title items -> ALWAYS go through strict batched
+        # semantic verification (never blindly auto-approved, even on category pages, so
+        # unrelated promos/accessories like 'Tractor Seat Cushion' can never sneak in!).
+        has_price = bool(_PRICE_RE.search(f"{link.text} {link.snippet}"))
+        matches_detail_path = bool(
+            blueprint.detail_url_substrings
+            and _url_matches_any(link.href, blueprint.detail_url_substrings)
+        )
+        is_plausible_product = len(clean_title) >= 6 and (has_price or matches_detail_path)
+
+        is_borderline = (
+            (score >= 1 and len(clean_title) >= 6)
+            or (trusted_category and is_plausible_product)
+            or (len(keywords) == 1 and is_plausible_product)
+        )
+        if is_borderline:
+            borderline_links.append(
+                BorderlineCandidate(
+                    url=link.href,
+                    title=link.text.strip(),
+                    snippet=link.snippet.strip(),
+                )
+            )
+            _add_preview(link.href, link.text, link.snippet)
         else:
             skipped_links.append(
                 SkippedLink(
@@ -186,9 +290,15 @@ def evaluate_listing_with_blueprint(
         snapshot, visited_canonicals
     )
 
-    # If zero relevant links and no pagination were found on a non-empty listing page,
+    # If zero relevant/borderline links and no pagination were found on a non-empty listing page,
     # return None so the orchestrator can optionally fall back to the LLM.
-    if not relevant_urls and not pagination_url and not pagination_handle and snapshot.candidate_links:
+    if (
+        not relevant_urls
+        and not borderline_links
+        and not pagination_url
+        and not pagination_handle
+        and snapshot.candidate_links
+    ):
         return None
 
     return PageEvaluation(
@@ -196,10 +306,11 @@ def evaluate_listing_with_blueprint(
         is_relevant=True,
         reason=(
             f"Blueprint evaluated listing page locally: queued {len(relevant_urls)} item(s), "
-            f"skipped {len(skipped_links)}."
+            f"flagged {len(borderline_links)} borderline, skipped {len(skipped_links)}."
         ),
         relevant_urls=relevant_urls,
         skipped_links=skipped_links,
+        borderline_links=borderline_links,
         listing_previews=previews,
         pagination_url=pagination_url,
         pagination_handle=pagination_handle,
@@ -353,6 +464,7 @@ def extract_record_with_blueprint(
     snapshot: PageSnapshot,
     *,
     pre_verified: bool = False,
+    semantically_approved: bool = False,
 ) -> tuple[ExtractionResult, float]:
     """
     Deterministically extract one record using the learned SiteExtractionBlueprint.
@@ -361,23 +473,33 @@ def extract_record_with_blueprint(
     of non-URL schema columns populated. Never fabricates missing values.
     """
     primary_body = _strip_sidebar_recommendations(snapshot.main_text)
-    primary_text = f"{snapshot.title}\n{primary_body}"
-
-    # Verify relevance against learned keywords (ignoring sidebars and compatibility clauses).
+    clean_title = _strip_compatibility_clause(snapshot.title)
     keywords = _normalize_keywords(blueprint.relevance_keywords)
-    if keywords:
-        min_matches = max(1, min(len(keywords), 2 if len(keywords) >= 2 else 1))
-        clean_title = _strip_compatibility_clause(snapshot.title)
-        title_score, title_matched = _keyword_match_score(clean_title, keywords)
-        body_score, body_matched = _keyword_match_score(
-            f"{clean_title}\n{primary_body}", keywords
+
+    # Layer 1: Always reject hard-excluded primary nouns on the detail page title
+    excluded_hit = _find_excluded_noun(clean_title, blueprint.exclude_keywords, keywords)
+    if excluded_hit:
+        return (
+            ExtractionResult(
+                is_relevant=False,
+                reason=(
+                    f"Blueprint rejected '{snapshot.title}': excluded category word '{excluded_hit}'."
+                ),
+                fields={},
+            ),
+            0.0,
         )
-        # If the product's own title exists (>= 2 words) and does NOT match any keyword
-        # at all while only the body matches, be strict unless pre_verified (e.g. recipes where
-        # an ingredient like 'paneer' may only appear in the ingredients list).
+
+    # Layer 2: Verify relevance unless already semantically approved by Gemini's strict verifier
+    if keywords and not semantically_approved:
+        min_matches = max(1, min(len(keywords), 2 if len(keywords) >= 2 else 1))
+        combined_text = f"{clean_title}\n{primary_body}"
+        title_score, title_matched = _keyword_match_score(clean_title, keywords)
+        body_score, body_matched = _keyword_match_score(combined_text, keywords)
+        synonym_hit = _matches_any_synonym(combined_text, blueprint.synonym_phrases)
         score = max(title_score, body_score)
         matched = title_matched if title_score >= body_score else body_matched
-        if score < min_matches:
+        if score < min_matches and synonym_hit is None:
             return (
                 ExtractionResult(
                     is_relevant=False,
