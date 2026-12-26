@@ -78,11 +78,15 @@ async function ensureContentScript(tabId: number): Promise<void> {
 
 async function sendToContentScript<T>(tabId: number, msg: ExtensionMessage): Promise<T> {
   try {
-    return (await chrome.tabs.sendMessage(tabId, msg)) as T;
+    const res = (await chrome.tabs.sendMessage(tabId, msg)) as T;
+    if (res !== undefined && res !== null) {
+      return res;
+    }
   } catch {
-    await ensureContentScript(tabId);
-    return (await chrome.tabs.sendMessage(tabId, msg)) as T;
+    // Content script not injected yet on this tab — inject and retry below
   }
+  await ensureContentScript(tabId);
+  return (await chrome.tabs.sendMessage(tabId, msg)) as T;
 }
 
 async function captureTabSnapshot(tabId: number): Promise<PageSnapshot> {
@@ -107,6 +111,7 @@ function waitForTabNavigationOrSettle(
 ): Promise<void> {
   return new Promise((resolve) => {
     let settled = false;
+    let sawLoadingOrUrlChange = !previousUrl;
     let urlChangedTimer: ReturnType<typeof setTimeout> | null = null;
     const done = () => {
       if (settled) return;
@@ -118,13 +123,19 @@ function waitForTabNavigationOrSettle(
     };
     const listener = (updatedTabId: number, info: chrome.tabs.TabChangeInfo) => {
       if (updatedTabId !== tabId) return;
-      if (info.status === "complete") {
-        done();
-        return;
+      if (info.status === "loading") {
+        sawLoadingOrUrlChange = true;
       }
-      // Handle SPA pushState search navigation that changes URL without a full page reload
-      if (info.url && previousUrl && info.url !== previousUrl && !urlChangedTimer) {
-        urlChangedTimer = setTimeout(done, 1200);
+      if (info.url && previousUrl && info.url !== previousUrl) {
+        sawLoadingOrUrlChange = true;
+        if (!urlChangedTimer) {
+          urlChangedTimer = setTimeout(done, 1500);
+        }
+      }
+      // Only settle on "complete" AFTER we actually observed navigation start (prevents
+      // resolving prematurely on an idle homepage before search submission navigates!)
+      if (info.status === "complete" && sawLoadingOrUrlChange) {
+        done();
       }
     };
     chrome.tabs.onUpdated.addListener(listener);

@@ -489,14 +489,18 @@ function buildSnapshotFromDocument(
     });
 
   // 2. Links categorized into nav, pagination, and content candidates.
-  // Scan primary content containers first so mega-menu dropdowns never crowd out product cards!
+  // Scan explicit product/result grids FIRST (before <main>, which in Magento/Shopify wraps
+  // left-hand filter sidebars that can have 100+ facet links!).
   const seenNavHrefs = new Set<string>();
   const candidateByHref = new Map<string, InteractiveElement>();
-  const primaryContainers = Array.from(
-    doc.querySelectorAll(
-      'main, [role="main"], #maincontent, .products, .product-list, .product-grid, .search-results, article'
-    )
-  );
+  const primaryContainers = [
+    ...Array.from(
+      doc.querySelectorAll(
+        '.products, .product-list, .product-grid, .search-results, [class*="product-items" i], article'
+      )
+    ),
+    ...Array.from(doc.querySelectorAll('main, [role="main"], #maincontent')),
+  ];
   const orderedAnchors: Element[] = [];
   const anchorSeen = new Set<Element>();
   for (const container of primaryContainers) {
@@ -616,6 +620,11 @@ function buildSnapshotFromDocument(
           snippet: "",
         });
       }
+      return;
+    }
+
+    // Never let left-hand filter sidebars or footer links crowd out real product cards!
+    if (section === "sidebar" || section === "footer") {
       return;
     }
 
@@ -877,12 +886,15 @@ async function fastFetchSnapshot(
       snapshot.main_text.length < 400;
 
     if (expectListing) {
-      // Stricter SPA check for search/pagination pages: must actually contain product cards
-      // or pagination controls in the SSR HTML, otherwise fall back to the live Chrome tab.
+      // Stricter SPA check for search/pagination pages: must actually contain real product
+      // cards in the SSR HTML (not just empty filter boilerplate), otherwise fall back to
+      // rendering the page in the live Chrome tab.
+      const productLikeLinks = snapshot.candidate_links.filter(
+        (l) => l.section === "main" && l.text.trim().length >= 8
+      ).length;
       const hasListingContent =
         snapshot.detected_blocker !== "none" ||
-        (!looksLikeLoadingShell &&
-          (mainSectionLinks >= 3 || snapshot.pagination_controls.length >= 1));
+        (!looksLikeLoadingShell && productLikeLinks >= 4);
       if (!hasListingContent) {
         return { ok: false, needsTabFallback: true };
       }

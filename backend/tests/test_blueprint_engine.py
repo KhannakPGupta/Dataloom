@@ -1017,5 +1017,44 @@ def test_orchestrator_flushes_borderline_items_through_semantic_verifier() -> No
     assert len(names) == 2  # Steering unit & clamp strictly excluded!
 
 
+def test_starting_on_high_pagination_page_automatically_resets_to_page_1() -> None:
+    """If the user launches a new scan while still on Page 65 (?p=65&q=...) from an earlier
+    crawl, start_task must jump to Page 1 instead of scanning the empty tail end for 0 records.
+    """
+    app = create_app(Settings(_env_file=None, llm_provider="mock"))
+    client = TestClient(app)
+
+    plan = client.post(
+        "/api/v1/research/plan",
+        json={
+            "objective": "Find all hydraulic hoses and collect product names and prices.",
+            "initial_page": {
+                "url": "https://www.partsasap.com/catalogsearch/result/index?p=65&q=hydraulic+hose",
+                "domain": "partsasap.com",
+                "title": "Search results for: 'hydraulic hose'",
+                "page_hint": "listing",
+                "candidate_links": [
+                    {
+                        "handle": "b1",
+                        "text": "Rusty Steel Bushing",
+                        "href": "https://www.partsasap.com/bushing-999.html",
+                        "snippet": "$9.99",
+                        "section": "main",
+                    }
+                ],
+            },
+            "supports_batch": True,
+            "batch_size": 12,
+        },
+    ).json()
+
+    started = client.post(f"/api/v1/research/{plan['id']}/start").json()
+    act = started["next_action"]
+    assert act["action_type"] == "navigate"
+    assert act["prefer_live_tab"] is True
+    assert act["target_url"] == "https://www.partsasap.com/catalogsearch/result/index?q=hydraulic+hose"
+
+
+
 
 

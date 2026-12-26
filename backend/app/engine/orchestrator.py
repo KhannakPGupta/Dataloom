@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from uuid import uuid4
 
 from app.config import Settings
@@ -49,6 +49,39 @@ _BORDERLINE_FLUSH_SIZE = 30
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _reset_to_page_one_url(url: str) -> str | None:
+    """If the user starts on Page 2+ of a search/listing (e.g. ?p=65 from an earlier run),
+    return the Page 1 URL so Dataloom scans from the beginning instead of the empty tail end.
+    """
+    parsed = urlparse(url)
+    params = parse_qsl(parsed.query, keep_blank_values=True)
+    if not params:
+        return None
+    has_high_page = False
+    cleaned: list[tuple[str, str]] = []
+    for k, v in params:
+        if k.lower() in ("p", "page", "pg", "paged"):
+            try:
+                if int(v.strip()) > 1:
+                    has_high_page = True
+                    continue
+            except ValueError:
+                pass
+        cleaned.append((k, v))
+    if not has_high_page:
+        return None
+    return urlunparse(
+        (
+            parsed.scheme,
+            parsed.netloc,
+            parsed.path,
+            parsed.params,
+            urlencode(cleaned),
+            "",
+        )
+    )
 
 
 def _detect_trusted_category_prefix(
@@ -253,6 +286,19 @@ class ResearchOrchestrator:
                 target_handle=search_el.handle,
                 query=query,
                 reason=f"Searching the website for '{query}'.",
+            )
+
+        # If the user launched Dataloom while their tab was still sitting on Page 2+ (e.g. ?p=65
+        # from a previous crawl), automatically jump back to Page 1 so nothing is missed!
+        page_one_url = _reset_to_page_one_url(rt.initial_page.url)
+        if page_one_url and rt.initial_page.page_hint in ("listing", "search", "unknown"):
+            rt.queued_page_types[canonicalize_url(page_one_url)] = "listing"
+            return rt.state, NextAction(
+                action_type="navigate",
+                target_url=page_one_url,
+                listing_urls=[page_one_url],
+                prefer_live_tab=True,
+                reason="Jumping to Page 1 of results so no earlier pages are missed.",
             )
 
         return self.process_step(task_id=task_id, page=rt.initial_page)
@@ -1007,6 +1053,11 @@ class ResearchOrchestrator:
         state.status = "completed"
         state.completed_at = _utcnow()
         state.stats.queued_pages = 0
+        if state.stats.records_extracted == 0 and not state.notice:
+            state.notice = (
+                f"Visited {state.stats.pages_visited} page(s) and found 0 matching records. "
+                "Make sure you start on Page 1 of search results, a category page, or the site homepage."
+            )
         return NextAction(
             action_type="finish",
             reason=(
