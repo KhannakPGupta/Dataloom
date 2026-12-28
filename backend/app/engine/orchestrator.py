@@ -46,6 +46,8 @@ _MAX_AI_OUTLIER_FALLBACKS = 5
 # Cap batched semantic verification calls for ambiguous titles (~40 items/call = up to 320 borderline items)
 _MAX_AI_BORDERLINE_BATCHES = 8
 _BORDERLINE_FLUSH_SIZE = 30
+# Cap semantic listing evaluations when titles don't literally repeat query words (e.g. 'ATV parts' -> Polaris/Yamaha)
+_MAX_SEMANTIC_LISTING_EVALS = 60
 
 
 def _utcnow() -> datetime:
@@ -140,6 +142,9 @@ class _TaskRuntime:
     listing_url_patterns: list[str] = field(default_factory=list)
     ai_fallback_calls: int = 0
     borderline_ai_calls: int = 0
+    semantic_listing_evals: int = 0
+    use_semantic_listing_eval: bool = False
+    page1_relevant_titles: list[str] = field(default_factory=list)
     borderline_buffer: list[BorderlineCandidate] = field(default_factory=list)
     borderline_seen_canonicals: set[str] = field(default_factory=set)
     semantically_approved: set[str] = field(default_factory=set)
@@ -528,11 +533,21 @@ class ResearchOrchestrator:
             self._extract_detail_page(rt, page, canonical, pre_verified=(expected_kind == "detail"))
             return None
 
-        # FAST PATH 2: If blueprint is active and this is a listing/pagination page,
-        # evaluate locally with 0 LLM calls (falls back to LLM only if unrecognized).
+        # FAST PATH 2: If blueprint is active and keyword filtering proved reliable on Page 1
+        # (use_semantic_listing_eval == False), evaluate locally with 0 LLM calls.
+        # For broad/umbrella topics where item titles don't repeat the search word (e.g. 'ATV parts'
+        # -> 'Radiator fits Polaris Sportsman', 'Books by Author' -> 'Mistborn'), automatically use
+        # Gemini on listing pages while keeping 0-LLM-call local blueprint extraction on detail pages!
         evaluation = None
         used_blueprint_eval = False
-        if rt.blueprint is not None:
+        allow_blueprint_listing = (
+            rt.blueprint is not None
+            and (
+                not rt.use_semantic_listing_eval
+                or rt.semantic_listing_evals >= _MAX_SEMANTIC_LISTING_EVALS
+            )
+        )
+        if allow_blueprint_listing:
             is_trusted_cat = any(
                 canonical.startswith(pref) for pref in rt.trusted_category_prefixes if pref
             )
@@ -550,6 +565,8 @@ class ResearchOrchestrator:
         if evaluation is None:
             evaluation = rt.llm.evaluate_page(state.objective, state.research_plan, page)
             state.stats.ai_calls_used += 1
+            if rt.use_semantic_listing_eval:
+                rt.semantic_listing_evals += 1
 
         if not evaluation.is_relevant:
             state.stats.pages_skipped += 1
@@ -651,6 +668,19 @@ class ResearchOrchestrator:
             is_on_trusted_cat = any(
                 canonical.startswith(pref) for pref in rt.trusted_category_prefixes if pref
             )
+            # Record Page 1 LLM-approved titles so once the blueprint is synthesized we can
+            # self-calibrate whether keyword matching captures this topic's titles or if semantic
+            # listing evaluation is needed (e.g. 'ATV parts' -> 'Radiator fits Polaris Sportsman').
+            if not used_blueprint_eval and not rt.page1_relevant_titles and detail_urls_to_queue:
+                title_by_url = {
+                    canonicalize_url(l.href, base_url=page.url): f"{l.text} {l.href}"
+                    for l in page.candidate_links
+                    if l.href
+                }
+                rt.page1_relevant_titles = [
+                    title_by_url[u] for u in detail_urls_to_queue if u in title_by_url
+                ]
+
             for full_url in detail_urls_to_queue:
                 if not same_domain(full_url, state.domain):
                     continue
@@ -661,7 +691,10 @@ class ResearchOrchestrator:
                     rt.url_queue.append(full_url)
                     rt.queued_canonicals.add(full_url)
                     rt.queued_page_types[full_url] = "detail"
-                    if is_on_trusted_cat:
+                    # Every URL explicitly approved by Gemini on a listing page (or on a trusted
+                    # category page) is already semantically verified — never reject it on its
+                    # detail page solely for missing a literal search keyword!
+                    if not used_blueprint_eval or is_on_trusted_cat:
                         rt.semantically_approved.add(full_url)
                     state.stats.relevant_found += 1
                     self._record_page_log(
@@ -823,6 +856,22 @@ class ResearchOrchestrator:
                         bp.detail_url_substrings.append(pref)
                 rt.blueprint = bp
                 state.stats.blueprint_active = True
+
+                # Self-calibrate listing strategy against Page 1's Gemini-approved items:
+                # If < 75% of Gemini's Page 1 picks match the blueprint's keywords (e.g. 'ATV parts'
+                # where titles say 'Radiator fits Polaris Sportsman'), switch listing pages to
+                # semantic Gemini evaluation while keeping 0-LLM-call local extraction for all details!
+                if rt.page1_relevant_titles:
+                    kws = _normalize_keywords(bp.relevance_keywords or state.research_plan.topic_keywords)
+                    if kws:
+                        min_m = max(1, min(len(kws), 2 if len(kws) >= 2 else 1))
+                        hits = sum(
+                            1
+                            for txt in rt.page1_relevant_titles
+                            if _keyword_match_score(txt, kws)[0] >= min_m
+                        )
+                        if (hits / len(rt.page1_relevant_titles)) < 0.75:
+                            rt.use_semantic_listing_eval = True
 
         if not extraction.is_relevant:
             state.stats.pages_skipped += 1

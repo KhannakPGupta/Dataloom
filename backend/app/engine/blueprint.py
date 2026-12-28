@@ -504,19 +504,20 @@ def extract_record_with_blueprint(
     clean_title = _strip_compatibility_clause(snapshot.title)
     keywords = _normalize_keywords(blueprint.relevance_keywords)
 
-    # Layer 1: Always reject hard-excluded primary nouns on the detail page title
-    excluded_hit = _find_excluded_noun(clean_title, blueprint.exclude_keywords, keywords)
-    if excluded_hit:
-        return (
-            ExtractionResult(
-                is_relevant=False,
-                reason=(
-                    f"Blueprint rejected '{snapshot.title}': excluded category word '{excluded_hit}'."
+    # Layer 1: Reject hard-excluded primary nouns unless Gemini explicitly approved this item
+    if not semantically_approved:
+        excluded_hit = _find_excluded_noun(clean_title, blueprint.exclude_keywords, keywords)
+        if excluded_hit:
+            return (
+                ExtractionResult(
+                    is_relevant=False,
+                    reason=(
+                        f"Blueprint rejected '{snapshot.title}': excluded category word '{excluded_hit}'."
+                    ),
+                    fields={},
                 ),
-                fields={},
-            ),
-            0.0,
-        )
+                0.0,
+            )
 
     # Layer 2: Verify relevance unless already semantically approved by Gemini's strict verifier
     if keywords and not semantically_approved:

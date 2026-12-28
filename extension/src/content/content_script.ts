@@ -905,7 +905,14 @@ async function fastFetchSnapshot(
       };
     }
     if (!resp.ok) {
-      return { ok: false, needsTabFallback: true, error: `HTTP ${resp.status}` };
+      // Do NOT navigate the live Chrome tab away from an AJAX listing page for hard 404/5xx
+      // server errors (they stay broken in the live tab too and would break AJAX 'Next' buttons).
+      const isHardServerOrMissingError = resp.status === 404 || resp.status >= 500;
+      return {
+        ok: false,
+        needsTabFallback: !isHardServerOrMissingError,
+        error: `HTTP ${resp.status}`,
+      };
     }
 
     const contentType = (resp.headers.get("content-type") || "").toLowerCase();

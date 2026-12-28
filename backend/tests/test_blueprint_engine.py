@@ -1157,6 +1157,96 @@ def test_category_urls_navigate_as_live_listing_and_handle_compound_and_twoline_
     assert "https://durgaengineers.example/category/turbo-intercooler" in act["listing_urls"]
 
 
+def test_umbrella_query_self_calibrates_to_semantic_listing_eval_across_pages() -> None:
+    """Broad queries like 'ATV parts' have titles ('Radiator fits Polaris Sportsman',
+    'Starter fits Yamaha Grizzly') that do NOT contain the literal word 'ATV'.
+    Orchestrator must auto-detect low keyword recall on Page 1 and evaluate Page 2+
+    semantically while still extracting detail pages locally via blueprint!
+    """
+    from app.engine.llm_client import PageEvaluation
+
+    class _AtvMockLLM(MockLLMClient):
+        def __init__(self) -> None:
+            self.eval_calls = 0
+
+        def evaluate_page(self, objective, plan, snapshot):
+            self.eval_calls += 1
+            urls = [l.href for l in snapshot.candidate_links if l.href]
+            pg = snapshot.pagination_controls[0].href if snapshot.pagination_controls else None
+            return PageEvaluation(
+                page_kind="listing",
+                is_relevant=True,
+                reason="Matched ATV parts semantically.",
+                relevant_urls=urls,
+                pagination_url=pg,
+            )
+
+        def synthesize_blueprint(self, objective, plan, schema, snapshot, sample_fields):
+            bp = super().synthesize_blueprint(objective, plan, schema, snapshot, sample_fields)
+            bp.relevance_keywords = ["atv"]
+            return bp
+
+    llm = _AtvMockLLM()
+    app = create_app(Settings(_env_file=None, llm_provider="mock"), llm_client=llm)
+    client = TestClient(app)
+    domain = "partsasap.example"
+
+    plan = client.post(
+        "/api/v1/research/plan",
+        json={
+            "objective": "Find all ATV parts and collect product names and prices.",
+            "initial_page": {
+                "url": f"https://{domain}/catalogsearch/result/?q=atv+parts",
+                "domain": domain,
+                "title": "Search results for atv parts",
+                "page_hint": "listing",
+                "candidate_links": [
+                    {"handle": "a1", "text": "ATV Tire Repair Bag Kit", "href": f"https://{domain}/p1.html", "snippet": "$19.99", "section": "main"},
+                    {"handle": "a2", "text": "Radiator fits Polaris Sportsman 500", "href": f"https://{domain}/p2.html", "snippet": "$129.99", "section": "main"},
+                    {"handle": "a3", "text": "Starter fits Yamaha Rhino 660", "href": f"https://{domain}/p3.html", "snippet": "$89.99", "section": "main"},
+                ],
+                "pagination_controls": [
+                    {"handle": "pg2", "role": "pagination", "text": "Next", "href": f"https://{domain}/catalogsearch/result/index/?p=2&q=atv+parts", "section": "main"}
+                ],
+            },
+            "supports_batch": True,
+            "batch_size": 12,
+        },
+    ).json()
+    task_id = plan["id"]
+
+    pages = {
+        f"https://{domain}/p1.html": {"url": f"https://{domain}/p1.html", "domain": domain, "title": "ATV Tire Repair Bag Kit", "page_hint": "detail", "main_text": "ATV Tire Repair Bag Kit\nPrice: $19.99"},
+        f"https://{domain}/p2.html": {"url": f"https://{domain}/p2.html", "domain": domain, "title": "Radiator fits Polaris Sportsman 500", "page_hint": "detail", "main_text": "Radiator fits Polaris Sportsman 500\nPrice: $129.99"},
+        f"https://{domain}/p3.html": {"url": f"https://{domain}/p3.html", "domain": domain, "title": "Starter fits Yamaha Rhino 660", "page_hint": "detail", "main_text": "Starter fits Yamaha Rhino 660\nPrice: $89.99"},
+        f"https://{domain}/catalogsearch/result/index?p=2&q=atv+parts": {
+            "url": f"https://{domain}/catalogsearch/result/index?p=2&q=atv+parts",
+            "domain": domain,
+            "title": "Search results Page 2",
+            "page_hint": "listing",
+            "candidate_links": [
+                {"handle": "a4", "text": "Radiator fits Yamaha Grizzly Kodiak", "href": f"https://{domain}/p4.html", "snippet": "$119.99", "section": "main"},
+                {"handle": "a5", "text": "Belt - CVT fits Polaris Magnum 500", "href": f"https://{domain}/p5.html", "snippet": "$44.99", "section": "main"},
+            ],
+        },
+        f"https://{domain}/p4.html": {"url": f"https://{domain}/p4.html", "domain": domain, "title": "Radiator fits Yamaha Grizzly Kodiak", "page_hint": "detail", "main_text": "Radiator fits Yamaha Grizzly Kodiak\nPrice: $119.99"},
+        f"https://{domain}/p5.html": {"url": f"https://{domain}/p5.html", "domain": domain, "title": "Belt - CVT fits Polaris Magnum 500", "page_hint": "detail", "main_text": "Belt - CVT fits Polaris Magnum 500\nPrice: $44.99"},
+    }
+
+    step = client.post(f"/api/v1/research/{task_id}/start").json()
+    while step["next_action"]["action_type"] not in ("finish", "pause_for_user"):
+        act = step["next_action"]
+        if act["action_type"] == "batch_navigate":
+            items = [{"page": pages[u]} for u in act["batch_urls"]]
+            step = client.post(f"/api/v1/research/{task_id}/step-batch", json={"items": items}).json()
+        else:
+            step = client.post(f"/api/v1/research/{task_id}/step", json={"page": pages[act["target_url"]]}).json()
+
+    assert llm.eval_calls == 2  # Both Page 1 and Page 2 evaluated semantically!
+    assert len(step["task"]["records"]) == 5  # All 5 ATV parts collected across both pages!
+
+
+
 
 
 
