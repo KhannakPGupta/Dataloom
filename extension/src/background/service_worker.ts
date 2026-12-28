@@ -104,6 +104,28 @@ async function captureTabSnapshot(tabId: number): Promise<PageSnapshot> {
   return response.snapshot;
 }
 
+/**
+ * After loading a listing/category/search page in the live tab, wait briefly if the page
+ * is still populating its product grid via AJAX/React (e.g. $.ajax -> #content_block).
+ * Resolves immediately on fast SSR pages!
+ */
+async function captureListingSnapshotWithAjaxWait(
+  tabId: number,
+  maxWaitMs = 3200
+): Promise<PageSnapshot> {
+  const deadline = Date.now() + maxWaitMs;
+  let snap = await captureTabSnapshot(tabId);
+  while (Date.now() < deadline) {
+    const mainLinks = snap.candidate_links.filter((l) => l.section === "main").length;
+    if (mainLinks >= 4 || snap.detected_blocker !== "none") {
+      return snap;
+    }
+    await sleep(450);
+    snap = await captureTabSnapshot(tabId);
+  }
+  return snap;
+}
+
 function waitForTabNavigationOrSettle(
   tabId: number,
   previousUrl: string | undefined,
@@ -240,15 +262,17 @@ async function runResearchLoop(
           }
         }
 
-        // Fall back to active-tab loading only for JS-rendered SPA URLs in this batch
+        // Fall back to active-tab loading only for JS-rendered SPA/AJAX URLs in this batch
         for (const url of fallbackUrls) {
           if (handle.cancelled) break;
           try {
             const loadPromise = waitForTabNavigationOrSettle(tabId, undefined, 15000);
             await chrome.tabs.update(tabId, { url });
             await loadPromise;
-            await sleep(listingSet.has(url) ? 550 : 250);
-            const snap = await captureTabSnapshot(tabId);
+            await sleep(listingSet.has(url) ? 500 : 250);
+            const snap = listingSet.has(url)
+              ? await captureListingSnapshotWithAjaxWait(tabId)
+              : await captureTabSnapshot(tabId);
             batchItems.push({ page: snap });
           } catch (tabErr) {
             batchItems.push({
@@ -285,6 +309,7 @@ async function runResearchLoop(
       let failedUrl: string | undefined;
       let pageError: string | undefined;
       let fastSnapshot: PageSnapshot | undefined;
+      let expectAjaxListingAfterNav = false;
 
       try {
         if (currentAction.action_type === "navigate" && currentAction.target_url) {
@@ -292,6 +317,7 @@ async function runResearchLoop(
           const isListingTarget = (currentAction.listing_urls || []).includes(
             currentAction.target_url
           );
+          expectAjaxListingAfterNav = isListingTarget || Boolean(currentAction.prefer_live_tab);
           const mustUseLiveTab =
             Boolean(currentAction.prefer_live_tab) ||
             (isListingTarget && spaListingDomains.has(getHost(currentAction.target_url)));
@@ -333,6 +359,9 @@ async function runResearchLoop(
           currentAction.action_type === "paginate" ||
           currentAction.action_type === "scroll"
         ) {
+          expectAjaxListingAfterNav =
+            currentAction.action_type === "search" ||
+            currentAction.action_type === "paginate";
           const beforeTab = await chrome.tabs.get(tabId).catch(() => null);
           const loadPromise =
             currentAction.action_type === "scroll"
@@ -387,7 +416,9 @@ async function runResearchLoop(
         stepRes = await api.submitStep(taskId, { page: fastSnapshot });
       } else {
         try {
-          const snapshot = await captureTabSnapshot(tabId);
+          const snapshot = expectAjaxListingAfterNav
+            ? await captureListingSnapshotWithAjaxWait(tabId)
+            : await captureTabSnapshot(tabId);
           stepRes = await api.submitStep(taskId, { page: snapshot });
         } catch (capErr) {
           const tab = await chrome.tabs.get(tabId);

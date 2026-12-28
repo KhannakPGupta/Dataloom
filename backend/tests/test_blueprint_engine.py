@@ -1055,6 +1055,109 @@ def test_starting_on_high_pagination_page_automatically_resets_to_page_1() -> No
     assert act["target_url"] == "https://www.partsasap.com/catalogsearch/result/index?q=hydraulic+hose"
 
 
+def test_category_urls_navigate_as_live_listing_and_handle_compound_and_twoline_specs() -> None:
+    """Universal B2B catalog regression test (e.g. durgaengineers.in):
+    - Homepage category links (/category/turbo-intercooler) are queued as LISTING pages with prefer_live_tab=True (NOT detail!)
+    - Generic container nouns ('components', 'details', 'images') are stripped from keywords
+    - Compound/hyphenated keywords match ('turbo' -> 'Turbocharger', 'intercooler' -> 'Inter Cooler')
+    - Two-line 'Part No :\\nFLR40936A' specs extract cleanly via blueprint
+    """
+    from app.engine.blueprint import _normalize_keywords, extract_record_with_blueprint
+    from app.engine.llm_client import PageEvaluation, _keyword_match_score
+    from app.models.research import ColumnSchema, FieldExtractionRule
+
+    # 1. Generic nouns stripped + compound matching works
+    kws = _normalize_keywords(["turbo", "intercooler", "components", "details", "images"])
+    assert kws == ["turbo", "intercooler"]
+    sc1, _ = _keyword_match_score('Turbocharger Oil Inlet Flexible Hose 24.50"', kws)
+    assert sc1 == 1
+    sc2, _ = _keyword_match_score("INTER COOLER HOSE INLET NO. 1 SWIFT", kws)
+    assert sc2 == 1
+
+    # 2. Two-line 'Part No :\nFLR40936A' extracts cleanly
+    schema = DatasetSchema(
+        dataset_name="Turbo_Intercooler",
+        primary_sheet="Components",
+        columns=[
+            ColumnSchema(key="product_name", label="Product Name", type="text", sheet_name="Components"),
+            ColumnSchema(key="part_no", label="Part No", type="text", sheet_name="Components"),
+            ColumnSchema(key="part_material", label="Part Material", type="text", sheet_name="Components"),
+            ColumnSchema(key="source_url", label="Source URL", type="url", sheet_name="Components"),
+        ],
+    )
+    bp = SiteExtractionBlueprint(
+        domain="durgaengineers.example",
+        relevance_keywords=["turbo", "intercooler"],
+        field_rules=[
+            FieldExtractionRule(column_key="product_name", from_title=True),
+            FieldExtractionRule(column_key="part_no", text_labels=["Part No"]),
+            FieldExtractionRule(column_key="part_material", structured_block_keys=["Part Material"]),
+        ],
+    )
+    snap = PageSnapshot(
+        url="https://durgaengineers.example/product-detail/hose-1",
+        domain="durgaengineers.example",
+        title="Hump Hose TATA Silicone Hose",
+        page_hint="detail",
+        structured_blocks=[{"Part Material": "Nitrile Rubber"}],
+        main_text="Hump Hose TATA Silicone Hose\nPart No :\nFLR40936A\n",
+    )
+    res, cov = extract_record_with_blueprint(bp, schema, snap, pre_verified=True, semantically_approved=True)
+    assert res.is_relevant is True
+    assert res.fields["product_name"] == "Hump Hose TATA Silicone Hose"
+    assert res.fields["part_no"] == "FLR40936A"
+    assert res.fields["part_material"] == "Nitrile Rubber"
+    assert cov == 1.0
+
+    # 3. Orchestrator queues /category/... URLs as listing pages with prefer_live_tab=True
+    class _CatLLM(MockLLMClient):
+        def plan_research(self, objective, snapshot):
+            out = super().plan_research(objective, snapshot)
+            out.plan.strategy = "category_navigation"
+            return out
+
+        def evaluate_page(self, objective, plan, snapshot):
+            return PageEvaluation(
+                page_kind="home",
+                is_relevant=True,
+                reason="Found dedicated Turbo Intercooler category.",
+                category_urls=["https://durgaengineers.example/category/turbo-intercooler"],
+                relevant_urls=["https://durgaengineers.example/category/turbo-intercooler"],
+            )
+
+    app = create_app(Settings(_env_file=None, llm_provider="mock"), llm_client=_CatLLM())
+    client = TestClient(app)
+    plan = client.post(
+        "/api/v1/research/plan",
+        json={
+            "objective": "Find all turbo intercooler components and their details.",
+            "initial_page": {
+                "url": "https://durgaengineers.example/",
+                "domain": "durgaengineers.example",
+                "title": "Durga Engineers",
+                "page_hint": "home",
+                "candidate_links": [
+                    {
+                        "handle": "c1",
+                        "text": "Turbo Intercooler (9)",
+                        "href": "https://durgaengineers.example/category/turbo-intercooler",
+                        "section": "main",
+                    }
+                ],
+            },
+            "supports_batch": True,
+            "batch_size": 12,
+        },
+    ).json()
+    started = client.post(f"/api/v1/research/{plan['id']}/start").json()
+    act = started["next_action"]
+    assert act["action_type"] == "navigate"
+    assert act["target_url"] == "https://durgaengineers.example/category/turbo-intercooler"
+    assert act["prefer_live_tab"] is True
+    assert "https://durgaengineers.example/category/turbo-intercooler" in act["listing_urls"]
+
+
+
 
 
 

@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+import re
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from uuid import uuid4
@@ -84,6 +85,18 @@ def _reset_to_page_one_url(url: str) -> str | None:
     )
 
 
+_CATEGORY_URL_RE = re.compile(
+    r"/(?:category|categories|collection|collections|catalog|catalogue|department|departments|archive|tag)(?:/|$)",
+    re.IGNORECASE,
+)
+
+
+def _is_category_like_url(url: str) -> bool:
+    """Detect URLs that represent a category/collection listing rather than a single item."""
+    path = urlparse(url).path or ""
+    return bool(_CATEGORY_URL_RE.search(path))
+
+
 def _detect_trusted_category_prefix(
     initial_page: PageSnapshot, plan_keywords: list[str]
 ) -> str | None:
@@ -123,6 +136,7 @@ class _TaskRuntime:
     batch_size: int = 12
     blueprint: SiteExtractionBlueprint | None = None
     trusted_category_prefix: str | None = None
+    trusted_category_prefixes: list[str] = field(default_factory=list)
     listing_url_patterns: list[str] = field(default_factory=list)
     ai_fallback_calls: int = 0
     borderline_ai_calls: int = 0
@@ -239,6 +253,7 @@ class ResearchOrchestrator:
             supports_batch=supports_batch,
             batch_size=max(1, min(batch_size, 20)),
             trusted_category_prefix=trusted_prefix,
+            trusted_category_prefixes=[trusted_prefix] if trusted_prefix else [],
         )
         return state
 
@@ -518,9 +533,8 @@ class ResearchOrchestrator:
         evaluation = None
         used_blueprint_eval = False
         if rt.blueprint is not None:
-            is_trusted_cat = bool(
-                rt.trusted_category_prefix
-                and canonical.startswith(rt.trusted_category_prefix)
+            is_trusted_cat = any(
+                canonical.startswith(pref) for pref in rt.trusted_category_prefixes if pref
             )
             evaluation = evaluate_listing_with_blueprint(
                 rt.blueprint,
@@ -600,8 +614,44 @@ class ResearchOrchestrator:
                         relevance_reason=skipped.reason,
                     )
 
+            # Queue explicit category/collection pages as LISTING pages (never detail!)
+            # so Dataloom opens them in the live tab, runs AJAX if needed, and collects items inside.
+            cat_urls_to_queue = list(evaluation.category_urls)
+            detail_urls_to_queue: list[str] = []
             for raw_url in evaluation.relevant_urls:
                 full_url = canonicalize_url(raw_url, base_url=page.url)
+                if _is_category_like_url(full_url):
+                    cat_urls_to_queue.append(full_url)
+                else:
+                    detail_urls_to_queue.append(full_url)
+
+            for raw_cat in cat_urls_to_queue:
+                cat_full = canonicalize_url(raw_cat, base_url=page.url)
+                if not same_domain(cat_full, state.domain):
+                    continue
+                if cat_full not in rt.trusted_category_prefixes:
+                    rt.trusted_category_prefixes.append(cat_full.split("?")[0].rstrip("/"))
+                if (
+                    cat_full not in rt.visited_canonicals
+                    and cat_full not in rt.queued_canonicals
+                ):
+                    # Prioritize category pages ahead of stray homepage featured items
+                    rt.url_queue.insert(0, cat_full)
+                    rt.queued_canonicals.add(cat_full)
+                    rt.queued_page_types[cat_full] = "listing"
+                    self._record_page_log(
+                        rt,
+                        url=cat_full,
+                        canonical=cat_full,
+                        page_type="listing",
+                        status="queued",
+                        relevance_reason="Matched category/collection page to explore.",
+                    )
+
+            is_on_trusted_cat = any(
+                canonical.startswith(pref) for pref in rt.trusted_category_prefixes if pref
+            )
+            for full_url in detail_urls_to_queue:
                 if not same_domain(full_url, state.domain):
                     continue
                 if (
@@ -611,6 +661,8 @@ class ResearchOrchestrator:
                     rt.url_queue.append(full_url)
                     rt.queued_canonicals.add(full_url)
                     rt.queued_page_types[full_url] = "detail"
+                    if is_on_trusted_cat:
+                        rt.semantically_approved.add(full_url)
                     state.stats.relevant_found += 1
                     self._record_page_log(
                         rt,
@@ -636,6 +688,7 @@ class ResearchOrchestrator:
                             url=b_full,
                             title=cand.title,
                             snippet=cand.snippet,
+                            source_category=cand.source_category,
                         )
                     )
             if len(rt.borderline_buffer) >= _BORDERLINE_FLUSH_SIZE:
@@ -989,19 +1042,24 @@ class ResearchOrchestrator:
                 continue
             is_listing_url = rt.queued_page_types.get(canonical) == "listing"
             if is_listing_url:
-                if max_pop == 1:
+                is_category_dest = _is_category_like_url(peek_url) or any(
+                    canonical.startswith(pref) for pref in rt.trusted_category_prefixes if pref
+                )
+                if max_pop == 1 or (is_category_dest and not pending_batch):
                     rt.url_queue.pop(0)
                     state.stats.queued_pages = len(rt.url_queue)
                     return NextAction(
                         action_type="navigate",
                         target_url=peek_url,
                         listing_urls=[peek_url],
-                        prefer_live_tab=False,
+                        prefer_live_tab=is_category_dest,
                         reason=(
-                            f"Loading next results page "
+                            f"Loading category/results page "
                             f"({len(rt.url_queue)} queued)."
                         ),
                     )
+                if is_category_dest and pending_batch:
+                    break
                 if batch_listing_urls:
                     # Keep at most 1 listing page per batch so pagination stays ordered
                     break

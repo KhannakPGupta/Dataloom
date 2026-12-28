@@ -171,8 +171,8 @@ function extractJsonLdBlocks(doc: Document): Record<string, string>[] {
       const items = Array.isArray(parsed)
         ? parsed
         : parsed?.["@graph"] && Array.isArray(parsed["@graph"])
-        ? parsed["@graph"]
-        : [parsed];
+          ? parsed["@graph"]
+          : [parsed];
 
       for (const item of items) {
         if (!item || typeof item !== "object") continue;
@@ -294,7 +294,14 @@ function extractMainText(doc: Document, isLiveDoc: boolean): string {
     )
     .forEach((node) => node.remove());
 
-  // Preserve line breaks between block elements even in offscreen DOMParser documents
+  // Preserve heading markers & line breaks so multi-line sections (Ingredients, Specs, OEM)
+  // are parsed cleanly across arbitrary website layouts even without ':' colons.
+  clone.querySelectorAll("h2, h3").forEach((h) => {
+    const htxt = (h.textContent || "").replace(/\s+/g, " ").trim();
+    if (htxt && htxt.length <= 60 && !htxt.startsWith("#")) {
+      h.insertAdjacentText("afterbegin", "## ");
+    }
+  });
   if (!isLiveDoc) {
     clone
       .querySelectorAll("h1, h2, h3, h4, p, li, tr, dt, dd, br, div, section")
@@ -374,8 +381,8 @@ function extractPrimaryImageUrl(doc: Document, pageUrl: string): string | null {
       const items = Array.isArray(parsed)
         ? parsed
         : Array.isArray(parsed?.["@graph"])
-        ? parsed["@graph"]
-        : [parsed];
+          ? parsed["@graph"]
+          : [parsed];
       for (const item of items) {
         if (!item || typeof item !== "object") continue;
         const rec = item as Record<string, unknown>;
@@ -450,7 +457,21 @@ function buildSnapshotFromDocument(
   const counter = { n: 0 };
   const parsedUrl = new URL(pageUrl);
   const domain = parsedUrl.hostname.replace(/^www\./i, "").toLowerCase();
-  const title = (doc.title || "").trim();
+  const docTitle = (doc.title || "").trim();
+  // Prefer the page's primary visible <h1> over a generic site-wide <title> tag
+  // (many business/catalog sites reuse the same <title> on every product page!)
+  let h1Title = "";
+  const h1El =
+    doc.querySelector('main h1, article h1, [role="main"] h1, .product h1, h1') || null;
+  if (h1El && isVisibleInLiveDoc(h1El, isLiveDoc)) {
+    const cand = ((isLiveDoc ? (h1El as HTMLElement).innerText : h1El.textContent) || "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (cand.length >= 3 && cand.length <= 200) {
+      h1Title = cand;
+    }
+  }
+  const title = h1Title || docTitle;
   const metaDesc =
     doc
       .querySelector('meta[name="description"]')
@@ -470,9 +491,8 @@ function buildSnapshotFromDocument(
     .forEach((el) => {
       if (searchInputs.length >= 6 || !isVisibleInLiveDoc(el, isLiveDoc)) return;
       const input = el as HTMLInputElement;
-      const hint = `${input.type} ${input.name} ${input.id} ${input.placeholder} ${
-        input.getAttribute("aria-label") || ""
-      }`.toLowerCase();
+      const hint = `${input.type} ${input.name} ${input.id} ${input.placeholder} ${input.getAttribute("aria-label") || ""
+        }`.toLowerCase();
       if (
         input.type === "search" ||
         /\b(search|find|query|keyword|lookup|filter)\b/.test(hint)
@@ -555,11 +575,19 @@ function buildSnapshotFromDocument(
     try {
       const targetParsed = new URL(href);
       const normPath = (p: string) =>
-        p.replace(/\/index\/?$/i, "").replace(/\/+$/, "") || "/";
+        p
+          .replace(/\/page\/\d+\/?$/i, "")
+          .replace(/\/index\/?$/i, "")
+          .replace(/\/+$/, "") || "/";
+      const hasPagedQuery =
+        /[?&](p|page|pg|paged|page_no|pageno|pagenum|pagenumber|offset|start)=\d+/i.test(
+          targetParsed.search
+        );
+      const hasPagedPath = /\/page\/\d+\/?$/i.test(targetParsed.pathname);
       samePathPagedHref =
         targetParsed.origin === parsedUrl.origin &&
         normPath(targetParsed.pathname) === normPath(parsedUrl.pathname) &&
-        /[?&](p|page|pg|paged)=\d+/i.test(targetParsed.search);
+        (hasPagedQuery || hasPagedPath);
     } catch {
       samePathPagedHref = false;
     }
@@ -590,7 +618,11 @@ function buildSnapshotFromDocument(
 
     if (isPagination && paginationControls.length < 30) {
       const pgLabel = (titleAttr || aria || text || (isPaginationClass ? "Next" : "")).slice(0, 60);
+      const hasJsPageAttr = Array.from(el.attributes).some((attr) =>
+        /^(onclick|data-page|data-pg|data-offset|data-index)/i.test(attr.name)
+      );
       const isJsOnlyHref =
+        hasJsPageAttr ||
         !rawHref ||
         rawHref.trim().startsWith("#") ||
         rawHref.trim().toLowerCase().startsWith("javascript:") ||
@@ -761,6 +793,10 @@ function buildSnapshotFromDocument(
   const pathLower = parsedUrl.pathname.toLowerCase();
   const hasQueryParam = /[?&](q|query|search|s|keyword)=/i.test(parsedUrl.search);
   const isSearchUrl = hasQueryParam || /search|catalogsearch/i.test(pathLower);
+  const isCategoryUrl =
+    /\/(category|categories|collection|collections|catalog|catalogue|department|departments|archive|tag)\b/i.test(
+      pathLower
+    );
 
   // Detect real e-commerce/recipe/event detail pages via JSON-LD @type (e.g., Magento/partsasap.com)
   const hasDetailJsonLd = Array.from(
@@ -772,12 +808,12 @@ function buildSnapshotFromDocument(
   );
 
   let pageHint: PageKind = "unknown";
-  if (isSearchUrl) {
+  if (isSearchUrl || isCategoryUrl) {
     pageHint = "listing";
   } else if (hasDetailJsonLd) {
     pageHint = "detail";
   } else if (pathLower === "/" || pathLower === "" || pathLower.endsWith("/index.html")) {
-    pageHint = candidateLinks.length >= 6 ? "listing" : "home";
+    pageHint = "home";
   } else if (paginationControls.length > 0) {
     pageHint = "listing";
   } else if (structuredBlocks.length >= 3 && mainText.length >= 120) {
@@ -1032,7 +1068,11 @@ function executeActionInPage(action: NextAction): {
     }
     if (el instanceof HTMLAnchorElement) {
       const rawAttr = (el.getAttribute("href") || "").trim();
+      const hasJsClickAttr = Array.from(el.attributes).some((attr) =>
+        /^(onclick|data-page|data-pg|data-offset|data-index)/i.test(attr.name)
+      );
       const isRealLink =
+        !hasJsClickAttr &&
         rawAttr.length > 0 &&
         !rawAttr.startsWith("#") &&
         !rawAttr.toLowerCase().startsWith("javascript:") &&

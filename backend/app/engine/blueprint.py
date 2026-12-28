@@ -100,8 +100,13 @@ def _strip_compatibility_clause(text: str) -> str:
 
 
 def _normalize_keywords(raw_keywords: list[str]) -> list[str]:
-    """Split multi-word phrases (e.g. 'hydraulic hose') into clean tokens so reordered titles match."""
-    stop = {"the", "and", "for", "with", "all", "from", "this", "that", "on", "of", "in", "to"}
+    """Split multi-word phrases (e.g. 'hydraulic hose') into clean tokens, dropping generic container nouns."""
+    stop = {
+        "the", "and", "for", "with", "all", "from", "this", "that", "on", "of", "in", "to",
+        "component", "components", "part", "parts", "product", "products", "item", "items",
+        "detail", "details", "image", "images", "photo", "photos", "picture", "pictures",
+        "spec", "specs", "specification", "specifications", "excel", "sheet", "list", "info",
+    }
     out: list[str] = []
     for kw in raw_keywords:
         for tok in re.findall(r"[a-z0-9]+", kw.lower()):
@@ -275,6 +280,9 @@ def evaluate_listing_with_blueprint(
                     url=link.href,
                     title=link.text.strip(),
                     snippet=link.snippet.strip(),
+                    source_category=(
+                        f"{snapshot.title} ({snapshot.url})" if trusted_category else None
+                    ),
                 )
             )
             _add_preview(link.href, link.text, link.snippet)
@@ -409,6 +417,10 @@ def _parse_page_kv_and_sections(
     sections_kv = {
         sec: "\n".join(lines) for sec, lines in section_lines.items() if lines
     }
+    # Support two-line "Label :\nValue" specs (common on B2B/catalog pages like "Part No :\nFLR40936A")
+    for sec, lines in section_lines.items():
+        if len(lines) == 1 and len(lines[0]) <= 120 and sec not in text_kv:
+            text_kv[sec] = lines[0]
     return block_kv, text_kv, sections_kv
 
 

@@ -46,6 +46,7 @@ class BorderlineCandidate(BaseModel):
     url: str
     title: str = ""
     snippet: str = ""
+    source_category: str | None = None
 
 
 class PageEvaluation(BaseModel):
@@ -53,6 +54,7 @@ class PageEvaluation(BaseModel):
     is_relevant: bool
     reason: str
     relevant_urls: list[str] = Field(default_factory=list)
+    category_urls: list[str] = Field(default_factory=list)
     skipped_links: list[SkippedLink] = Field(default_factory=list)
     borderline_links: list[BorderlineCandidate] = Field(default_factory=list)
     listing_previews: list[ListingPreview] = Field(default_factory=list)
@@ -140,6 +142,7 @@ class _GeminiPageEvaluation(BaseModel):
     is_relevant: bool
     reason: str
     relevant_urls: list[str] = Field(default_factory=list)
+    category_urls: list[str] = Field(default_factory=list)
     skipped_links: list[SkippedLink] = Field(default_factory=list)
     listing_previews: list[_GeminiListingPreview] = Field(default_factory=list)
     pagination_url: str | None = None
@@ -328,13 +331,19 @@ class GeminiLLMClient(LLMClient):
             "create (1) a concise ResearchPlan explaining how to discover relevant records "
             "on this site, and (2) a dynamic DatasetSchema with well-typed columns "
             "matching what the user asked for. "
-            "IMPORTANT: If the user is ALREADY on a listing, category, or search-results page "
+            "IMPORTANT: "
+            "1) If the user is ALREADY on a listing, category, or search-results page "
             "containing matching candidate links, set strategy='direct_listing' so Dataloom "
             "collects immediately without forcing an unnecessary site search. "
-            "Use strategy='site_search' when starting on a homepage with a search bar. "
+            "2) If starting on a homepage whose navigation_links or candidate_links ALREADY contain "
+            "a dedicated category/collection link matching the user's objective (e.g. 'Turbo Intercooler (9)' "
+            "-> '/category/turbo-intercooler'), prefer strategy='category_navigation' so Dataloom opens "
+            "that exact category page directly instead of relying on a generic search box. "
+            "3) Otherwise use strategy='site_search' when starting on a homepage with a search bar. "
             "Always include a primary name/title column and a 'source_url' column of type 'url'. "
             "Set topic_keywords to ONLY the 1-3 core defining words of the target item itself "
-            "(not spec column names like 'price' or 'PSI', and not related accessories). "
+            "(NEVER generic container words like 'components', 'parts', 'products', 'items', 'details', "
+            "'images', or spec labels like 'price' or 'PSI'). "
             "Never invent domain assumptions not grounded in the user's objective."
         )
         payload = {
@@ -364,11 +373,19 @@ class GeminiLLMClient(LLMClient):
         system_prompt = (
             "You are Dataloom's strict relevance filter and navigation analyzer. "
             "Classify the current page (home, search, listing, detail, irrelevant). "
-            "Identify ONLY candidate links whose PRIMARY item itself genuinely IS what the user asked for — "
-            "strictly SKIP accessories, sister categories, or items that only mention the topic after "
-            "'fits ...', 'for ...', or 'compatible with ...' (for example, when asked for hoses, "
-            "SKIP fittings, pipe swivels, couplers, pump kits, clamps, tubes, or adapters even if "
-            "their title says 'fits Hydraulic Hose and Couplings'). "
+            "CRITICAL DISTINCTION between category_urls and relevant_urls: "
+            "- Put links to matching CATEGORY / COLLECTION / ARCHIVE pages that LIST multiple matching "
+            "items inside them (e.g. '/category/turbo-intercooler', '/collections/hoses') into `category_urls` "
+            "(check BOTH navigation_links and candidate_links when on a homepage/hub!). "
+            "- Put ONLY individual item detail pages into `relevant_urls`. "
+            "- If you are ALREADY inside a dedicated category page matching the user's objective "
+            "(e.g. '/category/turbo-intercooler'), ALL genuine product items listed in that category "
+            "are relevant even if their individual titles use shortened names (like 'Intercooler Hose', "
+            "'Turbo Charger Hose', or 'Hump Hose'). "
+            "- On generic search pages or homepages, strictly SKIP accessories, sister categories, or "
+            "items that only mention the topic after 'fits ...', 'for ...', or 'compatible with ...' "
+            "(for example, when asked for hoses, SKIP fittings, pipe swivels, couplers, pump kits, "
+            "clamps, tubes, or adapters even if their title says 'fits Hydraulic Hose and Couplings'). "
             "If this is a listing page, extract any partial preview fields visible in the cards "
             "into listing_previews as key/value pairs (e.g., key='__title__', key='__price__'). "
             "IMPORTANT: If pagination_controls contains a 'Next' or next-page link/button, "
@@ -382,6 +399,7 @@ class GeminiLLMClient(LLMClient):
                 "url": snapshot.url,
                 "title": snapshot.title,
                 "page_hint": snapshot.page_hint,
+                "navigation_links": [n.model_dump() for n in snapshot.navigation_links[:30]],
                 "candidate_links": [c.model_dump() for c in snapshot.candidate_links[:120]],
                 "pagination_controls": [p.model_dump() for p in snapshot.pagination_controls[:20]],
                 "main_text_preview": snapshot.main_text[:4500],
@@ -397,6 +415,7 @@ class GeminiLLMClient(LLMClient):
             is_relevant=raw.is_relevant,
             reason=raw.reason,
             relevant_urls=raw.relevant_urls,
+            category_urls=raw.category_urls,
             skipped_links=raw.skipped_links,
             listing_previews=[
                 ListingPreview(
@@ -522,10 +541,11 @@ class GeminiLLMClient(LLMClient):
             "You are given a user's exact research objective and a batch of ambiguous candidate items "
             "found on a website whose titles did not strictly contain every keyword. "
             "Return in `approved_urls` ONLY the URLs of items that genuinely ARE what the user asked for "
-            "(for example, valid synonyms, shortened titles, or specific models of the exact target item). "
+            "(for example, valid synonyms, shortened titles, or items listed directly inside a dedicated "
+            "matching category page indicated by `source_category`). "
             "STRICTLY REJECT accessories, fittings, tubes/rigid lines when hoses were asked, couplers, "
-            "adapters, cylinders, bushings, kits, tools, unrelated sister categories, or items that merely "
-            "say 'fits <target>' or mention the topic in passing. When in doubt, REJECT."
+            "adapters, cylinders, bushings, kits, tools, navigation/policy links, unrelated sister categories, "
+            "or items that merely say 'fits <target>' or mention the topic in passing. When in doubt, REJECT."
         )
         payload = {
             "objective": objective,
@@ -537,6 +557,7 @@ class GeminiLLMClient(LLMClient):
                     "url": c.url,
                     "title": c.title[:160],
                     "snippet": c.snippet[:160],
+                    "source_category": c.source_category,
                 }
                 for c in candidates[:40]
             ],
@@ -610,10 +631,12 @@ def _infer_column_type(label: str) -> ColumnType:
 
 
 _GENERIC_CONTAINER_NOUNS = {
-    "item", "items", "product", "products", "recipe", "recipes", "listing", "listings",
-    "result", "results", "entry", "entries", "record", "records", "post", "posts",
-    "article", "articles", "book", "books", "event", "events", "paper", "papers",
-    "tool", "tools", "property", "properties", "software",
+    "item", "items", "product", "products", "component", "components", "part", "parts",
+    "recipe", "recipes", "listing", "listings", "detail", "details", "image", "images",
+    "photo", "photos", "picture", "pictures", "result", "results", "entry", "entries",
+    "record", "records", "post", "posts", "article", "articles", "book", "books",
+    "event", "events", "paper", "papers", "tool", "tools", "property", "properties",
+    "software", "excel", "sheet", "spreadsheet",
 }
 
 
@@ -780,9 +803,20 @@ def _token_variants(word: str) -> set[str]:
 
 def _keyword_match_score(text: str, keywords: list[str]) -> tuple[int, list[str]]:
     low_words = set(re.findall(r"[a-z0-9]+", text.lower()))
+    collapsed = re.sub(r"[^a-z0-9]+", "", text.lower())
     matched: list[str] = []
     for kw in keywords:
-        if _token_variants(kw) & low_words:
+        variants = _token_variants(kw)
+        if variants & low_words:
+            matched.append(kw)
+            continue
+        # Prefix match for compound stems >= 4 chars (e.g. 'turbo' -> 'turbocharger')
+        if any(len(v) >= 4 and any(w.startswith(v) for w in low_words) for v in variants):
+            matched.append(kw)
+            continue
+        # Hyphen/space-collapsed match for longer compound words (e.g. 'intercooler' -> 'inter cooler' / 'inter-cooler')
+        clean_kw = re.sub(r"[^a-z0-9]+", "", kw.lower())
+        if len(clean_kw) >= 7 and clean_kw in collapsed:
             matched.append(kw)
     return len(matched), matched
 
