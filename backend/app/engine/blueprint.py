@@ -470,6 +470,12 @@ def _extract_by_rule(
     return None
 
 
+_ERROR_PAGE_TITLE_RE = re.compile(
+    r"^\s*(?:internal server error|500\b|502\b|503\b|504\b|404\b|403\b|page not found|not found|bad gateway|service unavailable|access denied)\b",
+    re.IGNORECASE,
+)
+
+
 def extract_record_with_blueprint(
     blueprint: SiteExtractionBlueprint,
     schema: DatasetSchema,
@@ -484,6 +490,16 @@ def extract_record_with_blueprint(
     Returns (ExtractionResult, coverage_ratio) where coverage_ratio is the fraction
     of non-URL schema columns populated. Never fabricates missing values.
     """
+    if _ERROR_PAGE_TITLE_RE.match(snapshot.title or ""):
+        return (
+            ExtractionResult(
+                is_relevant=False,
+                reason=f"Skipped HTTP error page ('{snapshot.title}').",
+                fields={},
+            ),
+            0.0,
+        )
+
     primary_body = _strip_sidebar_recommendations(snapshot.main_text)
     clean_title = _strip_compatibility_clause(snapshot.title)
     keywords = _normalize_keywords(blueprint.relevance_keywords)
@@ -533,6 +549,10 @@ def extract_record_with_blueprint(
     non_url_filled = 0
 
     for idx, col in enumerate(schema.columns):
+        col_low = col.key.lower()
+        if any(tok in col_low for tok in ("image", "photo", "thumbnail", "picture")):
+            extracted[col.key] = snapshot.image_url
+            continue
         if col.key == "source_url" or col.type == "url":
             extracted[col.key] = snapshot.url
             continue
@@ -554,6 +574,21 @@ def extract_record_with_blueprint(
         # Gentle token-overlap fallback across structured_blocks & parsed labels
         if val is None:
             val = _find_matching_kv(_column_match_tokens(col), combined_kv)
+
+        # For broad catch-all detail/description/summary columns, aggregate structured specs
+        # instead of leaving a tiny 1-word fragment like '1' or 'EPDM'.
+        if (
+            col_low in ("description", "summary", "details", "specifications", "specs")
+            and (val is None or len(val.strip()) < 24)
+        ):
+            spec_lines: list[str] = []
+            seen_k: set[str] = set()
+            for k, v in {**text_kv, **block_kv}.items():
+                if k not in seen_k and v and len(k) <= 45 and len(v) <= 220:
+                    seen_k.add(k)
+                    spec_lines.append(f"{k.title()}: {v}")
+            if spec_lines:
+                val = "\n".join(spec_lines[:15])
 
         # Primary name/title fallback if rule omitted from_title
         if val is None and idx == 0 and any(
