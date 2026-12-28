@@ -362,10 +362,13 @@ class GeminiLLMClient(LLMClient):
         self, objective: str, plan: ResearchPlan, snapshot: PageSnapshot
     ) -> PageEvaluation:
         system_prompt = (
-            "You are Dataloom's relevance filter and navigation analyzer. "
+            "You are Dataloom's strict relevance filter and navigation analyzer. "
             "Classify the current page (home, search, listing, detail, irrelevant). "
-            "Identify ONLY candidate links that directly match the user's objective — "
-            "explicitly skip unrelated items or sidebar recommendations. "
+            "Identify ONLY candidate links whose PRIMARY item itself genuinely IS what the user asked for — "
+            "strictly SKIP accessories, sister categories, or items that only mention the topic after "
+            "'fits ...', 'for ...', or 'compatible with ...' (for example, when asked for hoses, "
+            "SKIP fittings, pipe swivels, couplers, pump kits, clamps, tubes, or adapters even if "
+            "their title says 'fits Hydraulic Hose and Couplings'). "
             "If this is a listing page, extract any partial preview fields visible in the cards "
             "into listing_previews as key/value pairs (e.g., key='__title__', key='__price__'). "
             "IMPORTANT: If pagination_controls contains a 'Next' or next-page link/button, "
@@ -411,8 +414,9 @@ class GeminiLLMClient(LLMClient):
     ) -> ExtractionResult:
         system_prompt = (
             "You are Dataloom's strict structured data extractor. "
-            "First confirm whether this page genuinely matches the user's objective "
-            "(reject pages that only mention the topic in a sidebar/recommendation). "
+            "First confirm whether this page's PRIMARY item genuinely IS what the user asked for — "
+            "set is_relevant=false for accessories, fittings, couplers, kits, or items that only "
+            "mention the topic in a sidebar, breadcrumb, or 'fits ...' compatibility clause. "
             "Return one {key, value} entry in `fields` for EVERY column key in `columns`. "
             "For list-type columns, join list items with newlines ('\\n'). "
             "Extract ONLY facts explicitly present in the provided page content or structured_blocks. "

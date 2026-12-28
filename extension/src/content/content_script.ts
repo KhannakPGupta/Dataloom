@@ -393,7 +393,10 @@ function extractPrimaryImageUrl(doc: Document, pageUrl: string): string | null {
         if (typeof imgField === "string") {
           candidates.push(imgField);
         } else if (Array.isArray(imgField)) {
-          for (const entry of imgField) {
+          // Many stores (e.g. Magento) list thumbnails ascending (75px, 135px, 240px...);
+          // prefer a crisp mid/high-res image over tiny 75px thumbnails.
+          const ordered = [...imgField].reverse();
+          for (const entry of ordered) {
             if (typeof entry === "string") candidates.push(entry);
             else if (entry && typeof entry === "object" && "url" in entry) {
               candidates.push(String((entry as Record<string, unknown>).url || ""));
@@ -551,9 +554,11 @@ function buildSnapshotFromDocument(
     let samePathPagedHref = false;
     try {
       const targetParsed = new URL(href);
+      const normPath = (p: string) =>
+        p.replace(/\/index\/?$/i, "").replace(/\/+$/, "") || "/";
       samePathPagedHref =
         targetParsed.origin === parsedUrl.origin &&
-        targetParsed.pathname === parsedUrl.pathname &&
+        normPath(targetParsed.pathname) === normPath(parsedUrl.pathname) &&
         /[?&](p|page|pg|paged)=\d+/i.test(targetParsed.search);
     } catch {
       samePathPagedHref = false;
@@ -631,10 +636,12 @@ function buildSnapshotFromDocument(
     if (combinedLabel.length < 2) return;
 
     const card = el.closest("article, li, .card, .product, .product-item, .item, tr, div");
-    const cardSnippet = (card?.textContent || "")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 280);
+    // Use innerText on live docs so inline <style>/<script> inside product cards never
+    // pollutes cardSnippet with raw CSS (e.g. Magento .product-image-container rules).
+    const rawCardText = card
+      ? (isLiveDoc ? (card as HTMLElement).innerText : card.textContent) || ""
+      : "";
+    const cardSnippet = rawCardText.replace(/\s+/g, " ").trim().slice(0, 280);
     const cardImageUrl =
       getImgSrc(el.querySelector("img"), pageUrl) ||
       getImgSrc(card?.querySelector("img") || null, pageUrl);
@@ -873,6 +880,12 @@ async function fastFetchSnapshot(
     const html = await resp.text();
     const parser = new DOMParser();
     const doc = parser.parseFromString(html, "text/html");
+    // CRITICAL: Strip <style>, <noscript>, <svg>, and non-JSON-LD <script> tags BEFORE
+    // reading any textContent! Stores like Magento embed <style> inside product card <a>
+    // tags, which otherwise pollutes link.text & snippets with 160+ chars of raw CSS.
+    doc
+      .querySelectorAll('style, noscript, svg, script:not([type="application/ld+json"])')
+      .forEach((node) => node.remove());
     const finalUrl = resp.url || targetUrl;
     const snapshot = buildSnapshotFromDocument(doc, finalUrl, false);
 
