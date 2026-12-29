@@ -44,6 +44,8 @@ from app.models.research import (
 
 # Cap per-task Gemini fallback calls for rare outlier pages so 1,000-row jobs stay quota-safe
 _MAX_AI_OUTLIER_FALLBACKS = 5
+# Cap multi-sample blueprint self-healing calls when Detail #1 was missing several columns
+_MAX_AI_BLUEPRINT_HEALS = 2
 # Cap batched semantic verification calls for ambiguous titles (~40 items/call = up to 320 borderline items)
 _MAX_AI_BORDERLINE_BATCHES = 8
 _BORDERLINE_FLUSH_SIZE = 30
@@ -142,9 +144,12 @@ class _TaskRuntime:
     trusted_category_prefixes: list[str] = field(default_factory=list)
     listing_url_patterns: list[str] = field(default_factory=list)
     ai_fallback_calls: int = 0
+    blueprint_heal_calls: int = 0
+    columns_ever_filled: set[str] = field(default_factory=set)
     borderline_ai_calls: int = 0
     semantic_listing_evals: int = 0
     use_semantic_listing_eval: bool = False
+    listing_calibrated: bool = False
     page1_relevant_titles: list[str] = field(default_factory=list)
     borderline_buffer: list[BorderlineCandidate] = field(default_factory=list)
     borderline_seen_canonicals: set[str] = field(default_factory=set)
@@ -691,10 +696,14 @@ class ResearchOrchestrator:
             is_on_trusted_cat = any(
                 canonical.startswith(pref) for pref in rt.trusted_category_prefixes if pref
             )
-            # Record Page 1 LLM-approved titles so once the blueprint is synthesized we can
-            # self-calibrate whether keyword matching captures this topic's titles or if semantic
-            # listing evaluation is needed (e.g. 'ATV parts' -> 'Radiator fits Polaris Sportsman').
-            if not used_blueprint_eval and not rt.page1_relevant_titles and detail_urls_to_queue:
+            # Record LLM-approved titles from the first REAL listing/search/category page
+            # (never locking calibration onto a single featured product from a homepage!)
+            if (
+                not used_blueprint_eval
+                and not rt.listing_calibrated
+                and detail_urls_to_queue
+                and (evaluation.page_kind != "home" or len(detail_urls_to_queue) >= 3)
+            ):
                 title_by_url = {
                     canonicalize_url(l.href, base_url=page.url): f"{l.text} {l.href}"
                     for l in page.candidate_links
@@ -703,6 +712,8 @@ class ResearchOrchestrator:
                 rt.page1_relevant_titles = [
                     title_by_url[u] for u in detail_urls_to_queue if u in title_by_url
                 ]
+                if rt.blueprint is not None and rt.page1_relevant_titles:
+                    self._calibrate_listing_strategy(rt)
 
             for full_url in detail_urls_to_queue:
                 if not same_domain(full_url, state.domain):
@@ -858,10 +869,26 @@ class ResearchOrchestrator:
             # Count how many non-URL fields were populated; if a rich page with >=3 columns
             # only filled <=1 field (e.g. just the page title), fall back to LLM cleanly.
             non_url_cols = [
-                c for c in state.schema_def.columns if c.key != "source_url" and c.type != "url"
+                c
+                for c in state.schema_def.columns
+                if c.key != "source_url"
+                and c.type != "url"
+                and not any(tok in c.key.lower() for tok in ("image", "photo", "thumbnail", "picture"))
             ]
             filled_non_url = sum(
                 1 for c in non_url_cols if bp_result.fields.get(c.key) is not None
+            )
+            unlearned_cols = [
+                c.key for c in non_url_cols if c.key not in rt.columns_ever_filled
+            ]
+            # Multi-sample blueprint healing: if Detail #1 was missing >= 2 columns and a later
+            # early detail page has rich content, ask LLM once to extract & teach the missing rules!
+            needs_blueprint_heal = (
+                bp_result.is_relevant
+                and len(unlearned_cols) >= 2
+                and len(state.records) <= 4
+                and len(page.main_text) >= 250
+                and rt.blueprint_heal_calls < _MAX_AI_BLUEPRINT_HEALS
             )
             is_low_coverage = (
                 coverage == 0.0
@@ -873,9 +900,11 @@ class ResearchOrchestrator:
                 and len(page.main_text) >= 250
                 and rt.ai_fallback_calls < _MAX_AI_OUTLIER_FALLBACKS
             )
-            if not is_outlier:
+            if not is_outlier and not needs_blueprint_heal:
                 extraction = bp_result
                 state.stats.blueprint_hits += 1
+            elif needs_blueprint_heal:
+                rt.blueprint_heal_calls += 1
             else:
                 rt.ai_fallback_calls += 1
 
@@ -883,7 +912,7 @@ class ResearchOrchestrator:
             extraction = rt.llm.extract_record(state.objective, state.schema_def, page)
             state.stats.ai_calls_used += 1
 
-            # Synthesize & self-validate the reusable site blueprint on the FIRST relevant detail page!
+            # Synthesize on Detail #1, OR incrementally heal missing column rules on early pages!
             if extraction.is_relevant and rt.blueprint is None:
                 bp = rt.llm.synthesize_blueprint(
                     state.objective,
@@ -904,22 +933,13 @@ class ResearchOrchestrator:
                         bp.detail_url_substrings.append(pref)
                 rt.blueprint = bp
                 state.stats.blueprint_active = True
-
-                # Self-calibrate listing strategy against Page 1's Gemini-approved items:
-                # If < 75% of Gemini's Page 1 picks match the blueprint's keywords (e.g. 'ATV parts'
-                # where titles say 'Radiator fits Polaris Sportsman'), switch listing pages to
-                # semantic Gemini evaluation while keeping 0-LLM-call local extraction for all details!
-                if rt.page1_relevant_titles:
-                    kws = _normalize_keywords(bp.relevance_keywords or state.research_plan.topic_keywords)
-                    if kws:
-                        min_m = max(1, min(len(kws), 2 if len(kws) >= 2 else 1))
-                        hits = sum(
-                            1
-                            for txt in rt.page1_relevant_titles
-                            if _keyword_match_score(txt, kws)[0] >= min_m
-                        )
-                        if (hits / len(rt.page1_relevant_titles)) < 0.75:
-                            rt.use_semantic_listing_eval = True
+                if rt.page1_relevant_titles and not rt.listing_calibrated:
+                    self._calibrate_listing_strategy(rt)
+            elif extraction.is_relevant and rt.blueprint is not None:
+                # Patch any newly discovered column rules into the active blueprint!
+                rt.blueprint = refine_blueprint_from_sample(
+                    rt.blueprint, state.schema_def, page, extraction.fields
+                )
 
         if not extraction.is_relevant:
             state.stats.pages_skipped += 1
@@ -932,6 +952,10 @@ class ResearchOrchestrator:
                 relevance_reason=extraction.reason,
             )
             return
+
+        for k, v in extraction.fields.items():
+            if v is not None and str(v).strip():
+                rt.columns_ever_filled.add(k)
 
         combined_fields = dict(rt.listing_previews.get(canonical, {}))
         for k, v in extraction.fields.items():
@@ -1021,6 +1045,27 @@ class ResearchOrchestrator:
         rt.semantically_approved.clear()
         return True
 
+    def _calibrate_listing_strategy(self, rt: _TaskRuntime) -> None:
+        """Self-calibrate whether keyword matching captures this site's titles or if semantic
+        listing evaluation is needed (e.g. 'ATV parts' -> 'Radiator fits Polaris Sportsman').
+        """
+        rt.listing_calibrated = True
+        if not rt.page1_relevant_titles or rt.blueprint is None:
+            return
+        kws = _normalize_keywords(
+            rt.blueprint.relevance_keywords or rt.state.research_plan.topic_keywords
+        )
+        if not kws:
+            return
+        min_m = max(1, min(len(kws), 2 if len(kws) >= 2 else 1))
+        hits = sum(
+            1
+            for txt in rt.page1_relevant_titles
+            if _keyword_match_score(txt, kws)[0] >= min_m
+        )
+        if (hits / len(rt.page1_relevant_titles)) < 0.75:
+            rt.use_semantic_listing_eval = True
+
     def _flush_borderline_buffer(self, rt: _TaskRuntime) -> int:
         """Verify buffered ambiguous links in one compact AI batch (strict precision)."""
         if not rt.borderline_buffer:
@@ -1044,6 +1089,12 @@ class ResearchOrchestrator:
                 state.stats.ai_calls_used += 1
             except Exception:
                 approved_urls = []
+        elif has_semantic_verifier and rt.borderline_ai_calls >= _MAX_AI_BORDERLINE_BATCHES:
+            if not state.notice:
+                state.notice = (
+                    "Reached borderline AI verification cap to protect free-tier quota; "
+                    "clear matches were still collected automatically."
+                )
 
         approved_set = {canonicalize_url(u) for u in approved_urls}
         queued_now = 0
