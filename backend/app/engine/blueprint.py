@@ -173,16 +173,19 @@ def _find_excluded_noun(
                     subject = prefix
                     break
 
-    # Determine whether subject already names the target entity (e.g. 'hydraulic' + 'hose'),
-    # and if so, where the last positive keyword ends in `subject`.
+    # Determine where the target entity head noun ends in `subject`.
+    # If all required positive keywords match (e.g. 'Cylinder Rod Hydraulic Hose'), use the
+    # last matched keyword; if the final target noun itself is present (e.g. 'hose' in
+    # 'Lift Cylinder Hose' or 'Multi Coupler Hose'), use its end so modifiers BEFORE the head
+    # noun aren't falsely hard-excluded (they flow cleanly to borderline AI verification).
     last_pos_end = -1
     if positive_keywords:
         subj_score, _ = _keyword_match_score(subject, positive_keywords)
-        if subj_score >= min_m:
-            for pk in positive_keywords:
-                for m in re.finditer(rf"\b{re.escape(pk)}[a-z0-9]*\b", subject, flags=re.IGNORECASE):
-                    if m.end() > last_pos_end:
-                        last_pos_end = m.end()
+        target_anchors = positive_keywords if subj_score >= min_m else [positive_keywords[-1]]
+        for pk in target_anchors:
+            for m in re.finditer(rf"\b{re.escape(pk)}[a-z0-9]*\b", subject, flags=re.IGNORECASE):
+                if m.end() > last_pos_end:
+                    last_pos_end = m.end()
 
     for raw_ex in exclude_keywords:
         ex = raw_ex.strip().lower()

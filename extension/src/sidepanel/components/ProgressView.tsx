@@ -90,9 +90,9 @@ export function ProgressView({
     : totalDiscovered > 0
     ? Math.min(0.96, task.stats.pages_visited / totalDiscovered)
     : 0.15;
-  const threadMain = Math.max(24, Math.round(visualRatio * 280));
-  const threadMid = Math.max(16, Math.round(visualRatio * 268));
-  const threadSub = isRunning ? 280 : Math.min(280, Math.max(20, Math.round(visualRatio * 280)));
+  const threadMain = Math.max(12, Math.round(visualRatio * 280));
+  const threadMid = Math.max(8, Math.round(visualRatio * 268));
+  const threadSub = Math.min(280, Math.max(16, Math.round(visualRatio * 286)));
 
   return (
     <div className="space-y-3">
