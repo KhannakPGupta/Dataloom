@@ -129,6 +129,12 @@ def _matches_any_synonym(haystack: str, synonym_phrases: list[str]) -> str | Non
     return None
 
 
+_QUALIFIER_SPLIT_RE = re.compile(
+    r"(?:\s+[-–—]\s+|\s*\(|\b(?:with|w/|to|for|from|on)\b)",
+    re.IGNORECASE,
+)
+
+
 def _find_excluded_noun(
     clean_title: str,
     exclude_keywords: list[str],
@@ -136,31 +142,60 @@ def _find_excluded_noun(
 ) -> str | None:
     """Check whether clean_title describes an excluded accessory/sister part.
 
-    If a title has 'with ...' (e.g. 'Hydraulic Hose with Brass Fittings') and the text
-    BEFORE 'with' already matches the core positive keywords, ignore trailing 'with ...'
-    attachments while still strictly rejecting 'Hydraulic Hose Clamp', 'Quick Coupler',
-    'Hydraulic Tube', etc.
+    Respects English product-name grammar so genuine target items are never dropped just
+    because they mention what component they connect to:
+    - Ignores trailing qualifier clauses ('Hydraulic Hose - Deck Plate Cylinder',
+      'Hydraulic Hose with Brass Fittings', 'Hydraulic Hose to Control Valve') once the
+      prefix already matches the core positive keywords.
+    - When the subject ALREADY contains all required positive keywords (e.g.
+      'Used Center Cylinder Rod Hydraulic Hose', 'Wing Valve Hydraulic Hose',
+      'Hydraulic Pump Hose'), only rejects an excluded noun if it appears AFTER the
+      target noun as the actual head noun (e.g. 'Hydraulic Hose Flange',
+      'Hydraulic Hose Clamp', 'Hydraulic Hose Guard', 'Hydraulic Hose Fitting').
     """
     if not clean_title or not exclude_keywords:
         return None
 
     pos_set = {k.lower() for k in positive_keywords}
+    min_m = (
+        max(1, min(len(positive_keywords), 2 if len(positive_keywords) >= 2 else 1))
+        if positive_keywords
+        else 0
+    )
+
     subject = clean_title
-    with_match = re.search(r"\b(?:with|w/)\b", clean_title, flags=re.IGNORECASE)
-    if with_match:
-        before_with = clean_title[: with_match.start()].strip()
-        if before_with and positive_keywords:
-            min_m = max(1, min(len(positive_keywords), 2 if len(positive_keywords) >= 2 else 1))
-            sc, _ = _keyword_match_score(before_with, positive_keywords)
-            if sc >= min_m:
-                subject = before_with
+    if positive_keywords:
+        for delim in _QUALIFIER_SPLIT_RE.finditer(clean_title):
+            prefix = clean_title[: delim.start()].strip(" -,;:|")
+            if prefix:
+                sc, _ = _keyword_match_score(prefix, positive_keywords)
+                if sc >= min_m:
+                    subject = prefix
+                    break
+
+    # Determine whether subject already names the target entity (e.g. 'hydraulic' + 'hose'),
+    # and if so, where the last positive keyword ends in `subject`.
+    last_pos_end = -1
+    if positive_keywords:
+        subj_score, _ = _keyword_match_score(subject, positive_keywords)
+        if subj_score >= min_m:
+            for pk in positive_keywords:
+                for m in re.finditer(rf"\b{re.escape(pk)}[a-z0-9]*\b", subject, flags=re.IGNORECASE):
+                    if m.end() > last_pos_end:
+                        last_pos_end = m.end()
 
     for raw_ex in exclude_keywords:
         ex = raw_ex.strip().lower()
         if len(ex) < 2 or ex in pos_set:
             continue
         pattern = rf"\b{re.escape(ex)}(?:s|es)?\b"
-        if re.search(pattern, subject, flags=re.IGNORECASE):
+        for m in re.finditer(pattern, subject, flags=re.IGNORECASE):
+            # If the title already names the target entity (e.g. 'Cylinder Rod Hydraulic Hose'
+            # or 'Hydraulic Pump Hose'), an excluded noun BEFORE the target noun is just a
+            # location/application modifier; only an excluded noun AFTER it ('Hose Flange',
+            # 'Hose Clamp', 'Hose Fitting') changes what the product actually is!
+            if last_pos_end >= 0 and m.start() < last_pos_end:
+                continue
             return raw_ex
     return None
 

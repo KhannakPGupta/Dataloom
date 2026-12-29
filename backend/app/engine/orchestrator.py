@@ -215,6 +215,7 @@ class _TaskRuntime:
     search_submitted: bool = False
     scroll_attempts: int = 0
     consecutive_empty_scrolls: int = 0
+    consecutive_empty_listings: int = 0
     awaiting_scroll_result: bool = False
     active_infinite_scroll: bool = False
     pending_paginate_handle: str | None = None
@@ -705,6 +706,31 @@ class ResearchOrchestrator:
                 status="skipped",
                 relevance_reason=evaluation.reason,
             )
+            # Never snap the pagination chain just because one intermediate search/listing
+            # page happened to hold 12 accessories/tubes while matching items appear on later pages!
+            if (
+                (expected_kind == "listing" or page.page_hint == "listing")
+                and page.pagination_controls
+                and rt.consecutive_empty_listings < 12
+            ):
+                rt.consecutive_empty_listings += 1
+                next_pg_url, next_pg_handle = pick_next_pagination_control(
+                    page, rt.visited_canonicals | rt.queued_canonicals
+                )
+                if next_pg_url:
+                    next_page_url = canonicalize_url(next_pg_url, base_url=page.url)
+                    next_page_key = dedupe_url_key(next_page_url)
+                    if (
+                        same_domain(next_page_url, state.domain)
+                        and next_page_key not in rt.visited_canonicals
+                        and next_page_key not in rt.queued_canonicals
+                    ):
+                        rt.url_queue.append(next_page_url)
+                        rt.queued_canonicals.add(next_page_key)
+                        rt.queued_page_types[next_page_key] = "listing"
+                        state.stats.queued_pages = len(rt.url_queue)
+                elif next_pg_handle and rt.paginate_clicks < 500:
+                    rt.pending_paginate_handle = next_pg_handle
             return None
 
         # Listing / Search / Home page -> queue relevant same-domain detail links & pagination
@@ -952,6 +978,11 @@ class ResearchOrchestrator:
                     target_handle=handle_to_click,
                     reason="Clicking Load More / Next button to reveal additional listings.",
                 )
+
+            if newly_queued_on_page > 0:
+                rt.consecutive_empty_listings = 0
+            else:
+                rt.consecutive_empty_listings += 1
 
             if rt.awaiting_scroll_result:
                 rt.awaiting_scroll_result = False

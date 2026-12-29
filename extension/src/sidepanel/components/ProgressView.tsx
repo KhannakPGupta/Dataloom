@@ -83,6 +83,17 @@ export function ProgressView({
 
   const recentErrors = task.errors.slice(-8).reverse();
 
+  // Visual silk thread fill for the original 3-strand weaving animation (no misleading % text)
+  const totalDiscovered = task.stats.pages_visited + task.stats.queued_pages;
+  const visualRatio = isCompleted
+    ? 1
+    : totalDiscovered > 0
+    ? Math.min(0.96, task.stats.pages_visited / totalDiscovered)
+    : 0.15;
+  const threadMain = Math.max(24, Math.round(visualRatio * 280));
+  const threadMid = Math.max(16, Math.round(visualRatio * 268));
+  const threadSub = isRunning ? 280 : Math.min(280, Math.max(20, Math.round(visualRatio * 280)));
+
   return (
     <div className="space-y-3">
       {/* Main Simplified Hero Card */}
@@ -137,40 +148,41 @@ export function ProgressView({
           )}
         </div>
 
-        {/* Delicate 3-Strand Woven Silk Threads (continuous loom motion while running) */}
+        {/* Delicate 3-Strand Woven Silk Threads Animation */}
         <svg className="w-full h-7" viewBox="0 0 280 28" fill="none">
           <line x1="0" y1="7" x2="280" y2="7" stroke="#E8D8CA" strokeWidth="2" strokeLinecap="round" />
           <line
-            className={isRunning ? "anim-thread-a" : ""}
             x1="0"
             y1="7"
-            x2="280"
+            x2={threadMain}
             y2="7"
-            stroke={isCompleted ? "#2E7D54" : isRunning ? "#A64B2A" : "#C9B09E"}
+            stroke={isCompleted ? "#2E7D54" : "#A64B2A"}
             strokeWidth="2.5"
             strokeLinecap="round"
+            style={{ transition: "all 320ms ease" }}
           />
           <line x1="0" y1="15" x2="280" y2="15" stroke="#E8D8CA" strokeWidth="2" strokeLinecap="round" />
           <line
-            className={isRunning ? "anim-thread-b" : ""}
             x1="0"
             y1="15"
-            x2="280"
+            x2={threadMid}
             y2="15"
-            stroke={isCompleted ? "#4B9970" : isRunning ? "#C97954" : "#D6C1B1"}
+            stroke={isCompleted ? "#4B9970" : "#C97954"}
             strokeWidth="2.5"
             strokeLinecap="round"
+            style={{ transition: "all 320ms ease" }}
           />
           <line x1="0" y1="23" x2="280" y2="23" stroke="#E8D8CA" strokeWidth="2" strokeLinecap="round" />
           <line
-            className={isRunning ? "anim-thread-c" : ""}
+            className={isRunning ? "anim-thread-drift" : ""}
             x1="0"
             y1="23"
-            x2="280"
+            x2={threadSub}
             y2="23"
-            stroke={isCompleted ? "#2E7D54" : isRunning ? "#A64B2A" : "#C9B09E"}
+            stroke={isCompleted ? "#2E7D54" : "#A64B2A"}
             strokeWidth="2"
             strokeLinecap="round"
+            style={{ transition: "all 320ms ease" }}
           />
         </svg>
 

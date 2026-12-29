@@ -1667,6 +1667,121 @@ def test_loophole_fixes_redirects_www_dedupe_subcategories_wp_pages_infinite_scr
     assert table_codes == {"HH-24", "HH-36", "HH-48", "HH-60"}
 
 
+def test_head_noun_exclusions_keep_component_modifier_hoses_and_empty_listing_advances_pagination() -> None:
+    """Real partsasap.com regression:
+    1. 'Hydraulic Hose - Deck Plate Cylinder', 'Used Center Cylinder Rod Hydraulic Hose',
+       'Used Accumulator Wing Valve Hydraulic Hose', and 'Hydraulic Pump Hose' MUST be kept
+       (the excluded words are application/location modifiers, not the head noun!).
+    2. 'Used Hydraulic Hose Flange', 'Hydraulic Hose Clamp', 'Prince Hydraulic Tie-Rod Cylinder',
+       and 'Hydraulic Fitting HC-MPX' MUST still be strictly rejected!
+    3. An intermediate listing page with 0 matches (e.g. Page 2 of all cylinders) MUST still
+       advance pagination to Page 3 instead of snapping the crawl chain!
+    """
+    from app.engine.blueprint import evaluate_listing_with_blueprint
+    from app.models.research import InteractiveElement
+
+    bp = SiteExtractionBlueprint(
+        domain="partsasap.example",
+        relevance_keywords=["hydraulic", "hose"],
+        exclude_keywords=[
+            "cylinder", "valve", "pump", "fitting", "coupler", "clamp", "flange", "guard", "tube"
+        ],
+    )
+    plan = ResearchPlan(
+        objective_summary="Find all hydraulic hoses",
+        target_entity="hydraulic hoses",
+        topic_keywords=["hydraulic", "hose"],
+    )
+    snap = PageSnapshot(
+        url="https://partsasap.example/catalogsearch/result/?p=15&q=hydraulic+hose",
+        domain="partsasap.example",
+        title="Search Results Page 15",
+        page_hint="listing",
+        candidate_links=[
+            # Genuine hydraulic hoses that mention connected components -> MUST BE KEPT!
+            InteractiveElement(handle="k1", text='Hydraulic Hose - Deck Plate Cylinder 20" and 22" fits Capello', href="https://partsasap.example/k1.html", section="main"),
+            InteractiveElement(handle="k2", text="Used Accumulator Wing Valve Hydraulic Hose Right Side fits John Deere", href="https://partsasap.example/k2.html", section="main"),
+            InteractiveElement(handle="k3", text="Used Center Cylinder Rod Hydraulic Hose Right Side fits John Deere", href="https://partsasap.example/k3.html", section="main"),
+            InteractiveElement(handle="k4", text="Hydraulic Pump Hose fits Kioti CK20 CK25", href="https://partsasap.example/k4.html", section="main"),
+            InteractiveElement(handle="k5", text="Hydraulic Hose - Upper Right Hand on Flow Valve fits Capello", href="https://partsasap.example/k5.html", section="main"),
+            # Genuine non-hoses / accessories -> MUST BE STRICTLY REJECTED!
+            InteractiveElement(handle="x1", text="Used Hydraulic Hose Flange fits Bobcat S250", href="https://partsasap.example/x1.html", section="main"),
+            InteractiveElement(handle="x2", text="Hydraulic Hose Clamp Double 1/2in", href="https://partsasap.example/x2.html", section="main"),
+            InteractiveElement(handle="x3", text='Prince Hydraulic Tie-Rod Cylinder 3" x 24" fits Hydraulic Hose and Couplings', href="https://partsasap.example/x3.html", section="main"),
+            InteractiveElement(handle="x4", text="Hydraulic Fitting HC-MPX Male NPTF fits Hydraulic Hose and Couplings", href="https://partsasap.example/x4.html", section="main"),
+            InteractiveElement(handle="x5", text="Used Hydraulic Suction Tube fits John Deere", href="https://partsasap.example/x5.html", section="main"),
+        ],
+    )
+    ev = evaluate_listing_with_blueprint(bp, plan, snap, visited_canonicals=set())
+    assert ev is not None
+    kept = set(ev.relevant_urls)
+    assert kept == {
+        "https://partsasap.example/k1.html",
+        "https://partsasap.example/k2.html",
+        "https://partsasap.example/k3.html",
+        "https://partsasap.example/k4.html",
+        "https://partsasap.example/k5.html",
+    }
+
+    # Verify empty intermediate listing page (Gemini returns is_relevant=False) STILL queues Page 3!
+    class _EmptyPage2LLM(MockLLMClient):
+        def evaluate_page(self, objective, plan, snapshot):
+            if "p=2" in snapshot.url:
+                return PageEvaluation(
+                    page_kind="listing",
+                    is_relevant=False,
+                    reason="Page 2 only contains hydraulic cylinders, no hydraulic hoses.",
+                )
+            return super().evaluate_page(objective, plan, snapshot)
+
+    app = create_app(Settings(_env_file=None, llm_provider="mock"), llm_client=_EmptyPage2LLM())
+    client = TestClient(app)
+    domain = "partsasap.example"
+
+    plan_r = client.post(
+        "/api/v1/research/plan",
+        json={
+            "objective": "Find all hydraulic hoses and collect product names.",
+            "initial_page": {
+                "url": f"https://{domain}/search?q=hydraulic+hose",
+                "domain": domain,
+                "title": "Hydraulic Hose Search Page 1",
+                "page_hint": "listing",
+                "candidate_links": [],
+                "pagination_controls": [
+                    {"handle": "pg2", "role": "pagination", "text": "Next", "href": f"https://{domain}/search?p=2&q=hydraulic+hose", "section": "main"}
+                ],
+            },
+        },
+    ).json()
+    tid = plan_r["id"]
+    s0 = client.post(f"/api/v1/research/{tid}/start").json()
+    assert "p=2" in s0["next_action"]["target_url"]
+
+    # Page 2 returns is_relevant=False -> orchestrator MUST still queue Page 3!
+    s1 = client.post(
+        f"/api/v1/research/{tid}/step",
+        json={
+            "requested_url": s0["next_action"]["target_url"],
+            "page": {
+                "url": f"https://{domain}/search?p=2&q=hydraulic+hose",
+                "domain": domain,
+                "title": "Hydraulic Hose Search Page 2",
+                "page_hint": "listing",
+                "candidate_links": [
+                    {"handle": "c1", "text": "Hydraulic Tie Rod Cylinder", "href": f"https://{domain}/cyl-1.html", "section": "main"}
+                ],
+                "pagination_controls": [
+                    {"handle": "pg3", "role": "pagination", "text": "Next", "href": f"https://{domain}/search?p=3&q=hydraulic+hose", "section": "main"}
+                ],
+            },
+        },
+    ).json()
+    assert s1["next_action"]["action_type"] == "navigate"
+    assert "p=3" in s1["next_action"]["target_url"]
+
+
+
 
 
 
