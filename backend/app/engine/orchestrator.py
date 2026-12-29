@@ -58,18 +58,34 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+_HIGH_PATH_PAGE_RE = re.compile(r"/(?:page/|page-|p/)(\d+)/?$", re.IGNORECASE)
+
+
 def _reset_to_page_one_url(url: str) -> str | None:
-    """If the user starts on Page 2+ of a search/listing (e.g. ?p=65 from an earlier run),
-    return the Page 1 URL so Dataloom scans from the beginning instead of the empty tail end.
+    """If the user starts on Page 2+ of a search/listing (e.g. ?p=65, ?page_no=4,
+    /page/5/, /page-3, or /p/4), return the Page 1 URL so Dataloom scans from the
+    beginning instead of the empty tail end.
     """
     parsed = urlparse(url)
-    params = parse_qsl(parsed.query, keep_blank_values=True)
-    if not params:
-        return None
     has_high_page = False
+
+    # 1. Check path-based pagination (/page/5/, /page-5, /p/5)
+    new_path = parsed.path or "/"
+    path_match = _HIGH_PATH_PAGE_RE.search(new_path)
+    if path_match:
+        try:
+            if int(path_match.group(1)) > 1:
+                has_high_page = True
+                stripped = new_path[: path_match.start()]
+                new_path = stripped or "/"
+        except ValueError:
+            pass
+
+    # 2. Check query-based pagination (?p=5, ?page=5, ?page_no=5, etc.)
+    params = parse_qsl(parsed.query, keep_blank_values=True)
     cleaned: list[tuple[str, str]] = []
     for k, v in params:
-        if k.lower() in ("p", "page", "pg", "paged"):
+        if k.lower() in ("p", "page", "pg", "paged", "page_no", "pageno", "pagenum", "pagenumber"):
             try:
                 if int(v.strip()) > 1:
                     has_high_page = True
@@ -77,18 +93,48 @@ def _reset_to_page_one_url(url: str) -> str | None:
             except ValueError:
                 pass
         cleaned.append((k, v))
+
     if not has_high_page:
         return None
     return urlunparse(
         (
             parsed.scheme,
             parsed.netloc,
-            parsed.path,
+            new_path,
             parsed.params,
             urlencode(cleaned),
             "",
         )
     )
+
+
+def _looks_like_subcategory_listing(page: PageSnapshot) -> bool:
+    """Detect when a URL queued as 'detail' actually opened a nested subcategory/listing page
+    (e.g. /agriculture/hydraulic-hose/1-2-hydraulic-hose with 12 product cards and no specs),
+    while never misclassifying real product detail pages that have spec tables + review pagers.
+    """
+    if page.page_hint == "detail":
+        return False
+    if len(page.structured_blocks) >= 2:
+        return False
+    main_links = [
+        l
+        for l in page.candidate_links
+        if l.section == "main" and l.href and len(l.text.strip()) >= 5
+    ]
+    if len(main_links) < 6:
+        return False
+    current_key = dedupe_url_key(page.url)
+    has_real_pager = any(
+        (
+            pg.href
+            and "#" not in pg.href
+            and dedupe_url_key(pg.href, base_url=page.url) != current_key
+        )
+        or (pg.href is None and bool(pg.handle))
+        for pg in page.pagination_controls
+    )
+    return has_real_pager or len(main_links) >= 10
 
 
 _CATEGORY_URL_RE = re.compile(
@@ -578,11 +624,23 @@ class ResearchOrchestrator:
             and any(tok in canonical.lower() for tok in ("?page=", "&page=", "?p=", "&p="))
         )
 
+        # If a URL queued as "detail" actually opened a nested subcategory/listing page
+        # (e.g. /hydraulic-hose/1-2-hydraulic-hose with 12 product cards & no spec table),
+        # automatically upgrade it to a listing page so we crawl all its products instead of
+        # saving 1 fake record!
+        is_subcat_listing = _looks_like_subcategory_listing(page)
+        if expected_kind == "detail" and is_subcat_listing:
+            expected_kind = "listing"
+            rt.queued_page_types[canonical] = "listing"
+            subcat_prefix = canonical.split("?")[0].rstrip("/")
+            if subcat_prefix and subcat_prefix not in rt.trusted_category_prefixes:
+                rt.trusted_category_prefixes.append(subcat_prefix)
+
         # FAST PATH 1: If we explicitly queued this URL as a detail item from a listing page
-        # (and it's not a search/pagination URL), ALWAYS extract it as a detail page!
+        # (and it's not a search/pagination/subcategory URL), extract it as a detail page!
         # This prevents e-commerce product pages with review pagers or related-item sliders
         # from being misclassified as listing pages.
-        if (
+        if not is_subcat_listing and (
             (expected_kind == "detail" and not is_search_like)
             or (rt.blueprint is not None and expected_kind != "listing" and _is_likely_detail_page(page, rt.blueprint))
             or (

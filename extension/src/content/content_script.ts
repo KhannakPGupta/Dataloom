@@ -576,14 +576,14 @@ function buildSnapshotFromDocument(
       const targetParsed = new URL(href);
       const normPath = (p: string) =>
         p
-          .replace(/\/page\/\d+\/?$/i, "")
+          .replace(/\/(?:page\/|page-|p\/)\d+\/?$/i, "")
           .replace(/\/index\/?$/i, "")
           .replace(/\/+$/, "") || "/";
       const hasPagedQuery =
         /[?&](p|page|pg|paged|page_no|pageno|pagenum|pagenumber|offset|start)=\d+/i.test(
           targetParsed.search
         );
-      const hasPagedPath = /\/page\/\d+\/?$/i.test(targetParsed.pathname);
+      const hasPagedPath = /\/(?:page\/|page-|p\/)\d+\/?$/i.test(targetParsed.pathname);
       samePathPagedHref =
         targetParsed.origin === parsedUrl.origin &&
         normPath(targetParsed.pathname) === normPath(parsedUrl.pathname) &&
