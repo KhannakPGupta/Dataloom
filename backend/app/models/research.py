@@ -107,6 +107,7 @@ class PageSnapshot(BaseModel):
     pagination_controls: list[InteractiveElement] = Field(default_factory=list)
     main_text: str = ""
     structured_blocks: list[dict[str, str]] = Field(default_factory=list)
+    table_rows: list[dict[str, str]] = Field(default_factory=list)
     has_infinite_scroll: bool = False
     detected_blocker: BlockerType = "none"
 

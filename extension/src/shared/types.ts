@@ -103,6 +103,7 @@ export interface PageSnapshot {
   pagination_controls: InteractiveElement[];
   main_text: string;
   structured_blocks: Record<string, string>[];
+  table_rows?: Record<string, string>[];
   has_infinite_scroll: boolean;
   detected_blocker: BlockerType;
 }

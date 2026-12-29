@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from app.config import Settings
 from app.engine.blueprint import (
+    _find_excluded_noun,
     _is_likely_detail_page,
     _normalize_keywords,
     evaluate_listing_with_blueprint,
@@ -21,6 +22,8 @@ from app.engine.blueprint import (
 from app.engine.llm_client import (
     BorderlineCandidate,
     LLMClient,
+    _column_match_tokens,
+    _find_matching_kv,
     _keyword_match_score,
 )
 from app.engine.normalizer import (
@@ -640,10 +643,11 @@ class ResearchOrchestrator:
                 rt.trusted_category_prefixes.append(subcat_prefix)
 
         # FAST PATH 1: If we explicitly queued this URL as a detail item from a listing page
-        # (and it's not a search/pagination/subcategory URL), extract it as a detail page!
+        # (and it's not a search/pagination/subcategory/multi-row table URL), extract it as a detail page!
         # This prevents e-commerce product pages with review pagers or related-item sliders
         # from being misclassified as listing pages.
-        if not is_subcat_listing and (
+        is_multi_row_table_page = expected_kind != "detail" and len(page.table_rows) >= 3
+        if not is_subcat_listing and not is_multi_row_table_page and (
             (expected_kind == "detail" and not is_search_like)
             or (rt.blueprint is not None and expected_kind != "listing" and _is_likely_detail_page(page, rt.blueprint))
             or (
@@ -842,6 +846,16 @@ class ResearchOrchestrator:
                         status="queued",
                     )
 
+            # Single-page / multi-page HTML data table with no separate detail links:
+            # extract every matching table row directly into records (0 extra AI calls!)
+            if (
+                not detail_urls_to_queue
+                and not cat_urls_to_queue
+                and len(page.table_rows) >= 2
+            ):
+                table_extracted = self._extract_inline_table_records(rt, page)
+                newly_queued_on_page += table_extracted
+
             # Queue ambiguous/synonym borderline candidates for batched strict AI verification
             for cand in evaluation.borderline_links:
                 b_full = canonicalize_url(cand.url, base_url=page.url)
@@ -967,9 +981,119 @@ class ResearchOrchestrator:
             state.stats.queued_pages = len(rt.url_queue)
             return None
 
+        # Multi-row HTML data table page classified as 'detail' by LLM/heuristics:
+        # extract every table row directly rather than collapsing the whole table into 1 record!
+        if expected_kind != "detail" and len(page.table_rows) >= 3:
+            table_extracted = self._extract_inline_table_records(rt, page)
+            if table_extracted >= 2:
+                self._record_page_log(
+                    rt,
+                    url=page.url,
+                    canonical=canonical,
+                    page_type="listing",
+                    status="visited",
+                    relevance_reason=f"Extracted {table_extracted} record(s) directly from HTML data table.",
+                )
+                state.stats.queued_pages = len(rt.url_queue)
+                return None
+
         # Detail page -> extract via blueprint (or learn blueprint on first sample detail page)
         self._extract_detail_page(rt, page, canonical)
         return None
+
+    def _extract_inline_table_records(
+        self, rt: _TaskRuntime, page: PageSnapshot
+    ) -> int:
+        """Extract multiple records directly from an HTML data table on a single page."""
+        state = rt.state
+        if not page.table_rows or not state.schema_def.columns:
+            return 0
+
+        keywords = _normalize_keywords(
+            (rt.blueprint.relevance_keywords if rt.blueprint else None)
+            or state.research_plan.topic_keywords
+        )
+        exclude_kws = rt.blueprint.exclude_keywords if rt.blueprint else []
+        min_m = max(1, min(len(keywords), 2 if len(keywords) >= 2 else 1)) if keywords else 0
+        page_ctx = f"{page.title} {page.url.replace('-', ' ').replace('/', ' ')}"
+        page_matches_topic = bool(
+            keywords and _keyword_match_score(page_ctx, keywords)[0] >= min_m
+        )
+
+        first_text_col = next(
+            (
+                c
+                for c in state.schema_def.columns
+                if c.type == "text"
+                and c.key != "source_url"
+                and not any(tok in c.key.lower() for tok in ("image", "photo", "thumbnail", "picture"))
+            ),
+            None,
+        )
+
+        extracted_count = 0
+        for raw_row in page.table_rows:
+            row_kv = {
+                k.strip().lower(): v.strip()
+                for k, v in raw_row.items()
+                if not k.startswith("__") and k.strip() and v.strip()
+            }
+            if not row_kv:
+                continue
+
+            row_haystack = " ".join(row_kv.values())
+            if exclude_kws and _find_excluded_noun(row_haystack, exclude_kws, keywords):
+                continue
+            if keywords and not page_matches_topic:
+                row_score, _ = _keyword_match_score(row_haystack, keywords)
+                if row_score < 1:
+                    continue
+
+            row_url = raw_row.get("__row_url__") or page.url
+            row_img = raw_row.get("__row_image__")
+            mapped: dict[str, Any] = {}
+            filled_non_url = 0
+
+            for col in state.schema_def.columns:
+                col_low = col.key.lower()
+                if any(tok in col_low for tok in ("image", "photo", "thumbnail", "picture")):
+                    mapped[col.key] = row_img
+                    continue
+                if col.key == "source_url" or col.type == "url":
+                    mapped[col.key] = row_url
+                    continue
+                val = _find_matching_kv(_column_match_tokens(col), row_kv)
+                mapped[col.key] = val
+                if val is not None:
+                    filled_non_url += 1
+
+            # Fallback for primary name column if the table header was generic (e.g. "Item" / "Description")
+            if (
+                first_text_col is not None
+                and mapped.get(first_text_col.key) is None
+                and (filled_non_url >= 1 or len(row_kv) >= 2)
+            ):
+                first_val = next(iter(row_kv.values()), None)
+                if first_val:
+                    mapped[first_text_col.key] = first_val
+                    filled_non_url += 1
+
+            if filled_non_url < 1:
+                continue
+
+            self._upsert_merged_record(
+                rt,
+                mapped,
+                source_url=row_url,
+                image_url=row_img,
+                dedupe_by_url=False,
+            )
+            extracted_count += 1
+
+        if extracted_count > 0:
+            state.stats.relevant_found += extracted_count
+            state.stats.records_extracted = len(state.records)
+        return extracted_count
 
     def _extract_detail_page(
         self,
@@ -1440,6 +1564,7 @@ class ResearchOrchestrator:
         *,
         source_url: str,
         image_url: str | None = None,
+        dedupe_by_url: bool = True,
     ) -> None:
         candidate = merge_and_validate_record(
             existing=None,
@@ -1452,9 +1577,8 @@ class ResearchOrchestrator:
 
         for idx, existing in enumerate(rt.state.records):
             existing_canonicals = {dedupe_url_key(u) for u in existing.source_urls}
-            if (
-                existing.entity_key == candidate.entity_key
-                or canonical_src in existing_canonicals
+            if existing.entity_key == candidate.entity_key or (
+                dedupe_by_url and canonical_src in existing_canonicals
             ):
                 rt.state.records[idx] = merge_and_validate_record(
                     existing=existing,

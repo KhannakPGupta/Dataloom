@@ -1390,6 +1390,284 @@ def test_audit_fixes_listing_retry_php_detail_url_blueprint_healing_and_generic_
     assert "page=2" in s2["next_action"]["target_url"]
 
 
+def test_loophole_fixes_redirects_www_dedupe_subcategories_wp_pages_infinite_scroll_and_tables() -> None:
+    """Comprehensive regression suite covering all 7 deep-audit loophole fixes:
+    1. HTTP 301/302 redirect preserves detail tag, semantic approval, preview & thumbnail
+    2. www./http/https and /index URL variants collapse in dedupe_url_key without breaking navigable URLs
+    3. Nested subcategory URL without '/category/' auto-upgrades to listing instead of extracting 1 fake row
+    4. WordPress /page/5/, /page-3, /p/4 URLs auto-reset to Page 1
+    5. Infinite scroll runs beyond 5 scrolls and stops automatically after 2 consecutive empty scrolls
+    6. Single-page HTML data table extracts all distinct rows on one URL without collapsing them into 1 row
+    """
+    from app.engine.normalizer import canonicalize_url, dedupe_url_key
+    from app.engine.orchestrator import _reset_to_page_one_url
+
+    # --- Fix #3: dedupe_url_key collapses www/http/index while canonicalize_url preserves origin ---
+    assert dedupe_url_key("http://www.shop.example/catalog/index?p=2") == dedupe_url_key(
+        "https://shop.example/catalog/?p=2"
+    )
+    assert canonicalize_url("https://www.shop.example/item-1") == "https://www.shop.example/item-1"
+    assert canonicalize_url("http://127.0.0.1:8080/item-1") == "http://127.0.0.1:8080/item-1"
+
+    # --- Fix #6: Path-based pagination resets cleanly to Page 1 ---
+    assert _reset_to_page_one_url("https://blog.example/hoses/page/5/") == "https://blog.example/hoses"
+    assert _reset_to_page_one_url("https://shop.example/parts/page-3") == "https://shop.example/parts"
+    assert _reset_to_page_one_url("https://shop.example/parts/p/4?sort=asc") == "https://shop.example/parts?sort=asc"
+    assert _reset_to_page_one_url("https://shop.example/parts/page/1/") is None
+
+    # --- Fix #1: HTTP 301/302 redirect preserves semantic approval, preview & image ---
+    app = create_app(Settings(_env_file=None, llm_provider="mock"), llm_client=MockLLMClient())
+    client = TestClient(app)
+    domain = "parts.example"
+
+    plan = client.post(
+        "/api/v1/research/plan",
+        json={
+            "objective": "Find all hydraulic hoses and collect product names, prices, and images.",
+            "initial_page": {
+                "url": f"https://www.{domain}/hoses",
+                "domain": domain,
+                "title": "Hydraulic Hoses",
+                "page_hint": "listing",
+                "candidate_links": [
+                    {
+                        "handle": "h0",
+                        "text": "Hydraulic Hose 96in",
+                        "href": f"https://www.{domain}/p/100",
+                        "snippet": "$48.00",
+                        "section": "main",
+                    },
+                    {
+                        "handle": "h1",
+                        "text": "Hydraulic Hose 48in",
+                        "href": f"http://{domain}/p/101",
+                        "snippet": "$34.50",
+                        "image_url": f"https://{domain}/img/101.jpg",
+                        "section": "main",
+                    },
+                    {
+                        # Duplicate pointing to same URL with https://www. -> must be deduped!
+                        "handle": "h1-dup",
+                        "text": "Hydraulic Hose 48in",
+                        "href": f"https://www.{domain}/p/101/",
+                        "snippet": "$34.50",
+                        "section": "main",
+                    },
+                ],
+            },
+        },
+    ).json()
+    tid = plan["id"]
+    s0 = client.post(f"/api/v1/research/{tid}/start").json()
+    # Deduped: only 2 queued detail URLs despite http:// vs https://www. duplicate on /p/101!
+    assert s0["task"]["stats"]["relevant_found"] == 2
+    assert s0["next_action"]["target_url"] == f"https://www.{domain}/p/100"
+
+    # Detail #1 learns the site blueprint
+    s_bp = client.post(
+        f"/api/v1/research/{tid}/step",
+        json={
+            "requested_url": s0["next_action"]["target_url"],
+            "page": {
+                "url": f"https://www.{domain}/p/100",
+                "domain": domain,
+                "title": "Hydraulic Hose 96in",
+                "page_hint": "detail",
+                "main_text": "Hydraulic Hose 96in\nPrice: $48.00",
+            },
+        },
+    ).json()
+    req_url = s_bp["next_action"]["target_url"]
+    assert req_url == f"http://{domain}/p/101"
+
+    # Simulate 301 redirect from http://.../p/101 -> https://www.../items/high-pressure-line-101
+    # (title omits 'hydraulic hose', and price/image only exist on the listing card — ALL must
+    # survive the redirect via requested_url + dedupe_url_key!)
+    s1 = client.post(
+        f"/api/v1/research/{tid}/step",
+        json={
+            "requested_url": req_url,
+            "page": {
+                "url": f"https://www.{domain}/items/high-pressure-line-101",
+                "domain": domain,
+                "title": "High Pressure Line 48in",
+                "page_hint": "detail",
+                "main_text": "High Pressure Line 48in\nPart Code: HPL-101\nLength: 48 in",
+            },
+        },
+    ).json()
+    assert s1["next_action"]["action_type"] == "finish"
+    assert len(s1["task"]["records"]) == 2
+    rec_redir = next(
+        r for r in s1["task"]["records"] if "high-pressure-line-101" in r["source_urls"][0]
+    )
+    assert rec_redir["image_url"] == f"https://{domain}/img/101.jpg"
+    assert rec_redir["data"]["price"] == "$34.50"
+
+    # --- Fix #2: Nested subcategory page without '/category/' auto-upgrades to listing ---
+    plan2 = client.post(
+        "/api/v1/research/plan",
+        json={
+            "objective": "Find all hydraulic hoses and collect product names and prices.",
+            "initial_page": {
+                "url": f"https://{domain}/hydraulic-hoses",
+                "domain": domain,
+                "title": "Hydraulic Hoses",
+                "page_hint": "listing",
+                "candidate_links": [
+                    {
+                        "handle": "sub1",
+                        "text": "1/2 Inch Hydraulic Hose",
+                        "href": f"https://{domain}/agriculture/universal/hydraulic-hose/1-2-hydraulic-hose",
+                        "snippet": "Browse 1/2 inch hoses",
+                        "section": "main",
+                    }
+                ],
+            },
+        },
+    ).json()
+    tid2 = plan2["id"]
+    sub_start = client.post(f"/api/v1/research/{tid2}/start").json()
+    sub_url = sub_start["next_action"]["target_url"]
+
+    # When visited, that nested URL turns out to be a subcategory listing of 10 hoses (no specs!)
+    sub_res = client.post(
+        f"/api/v1/research/{tid2}/step",
+        json={
+            "requested_url": sub_url,
+            "page": {
+                "url": sub_url,
+                "domain": domain,
+                "title": "1/2 Inch Hydraulic Hose",
+                "page_hint": "listing",
+                "candidate_links": [
+                    {
+                        "handle": f"item-{i}",
+                        "text": f"Hydraulic Hose 1/2in x {12 * i}in",
+                        "href": f"https://{domain}/hose-half-{i}.html",
+                        "snippet": f"${15 + i}.99",
+                        "section": "main",
+                    }
+                    for i in range(1, 11)
+                ],
+            },
+        },
+    ).json()
+    # Must NOT extract 1 fake record for the subcategory page — must queue its 10 child hoses!
+    assert len(sub_res["task"]["records"]) == 0
+    assert sub_res["next_action"]["action_type"] == "navigate"
+    assert "hose-half-1.html" in sub_res["next_action"]["target_url"]
+
+    # --- Fix #4: Infinite scroll continues past 5 scrolls and stops cleanly after 2 empty scrolls ---
+    plan3 = client.post(
+        "/api/v1/research/plan",
+        json={
+            "objective": "Find all hydraulic hoses and collect product names.",
+            "initial_page": {
+                "url": f"https://{domain}/feed",
+                "domain": domain,
+                "title": "Hydraulic Hose Feed",
+                "page_hint": "listing",
+                "has_infinite_scroll": True,
+                "candidate_links": [
+                    {
+                        "handle": "f0",
+                        "text": "Hydraulic Hose Feed 0",
+                        "href": f"https://{domain}/feed-hose-0",
+                        "section": "main",
+                    }
+                ],
+            },
+        },
+    ).json()
+    tid3 = plan3["id"]
+    step3 = client.post(f"/api/v1/research/{tid3}/start").json()
+    scroll_count = 0
+    all_links = [
+        {
+            "handle": "f0",
+            "text": "Hydraulic Hose Feed 0",
+            "href": f"https://{domain}/feed-hose-0",
+            "section": "main",
+        }
+    ]
+    for _ in range(40):
+        act = step3["next_action"]
+        if act["action_type"] == "finish":
+            break
+        if act["action_type"] == "scroll":
+            scroll_count += 1
+            # First 7 scrolls reveal 1 new hose each (> old cap of 5!); scrolls 8 & 9 reveal 0 -> stops!
+            if scroll_count <= 7:
+                all_links.append(
+                    {
+                        "handle": f"f{scroll_count}",
+                        "text": f"Hydraulic Hose Feed {scroll_count}",
+                        "href": f"https://{domain}/feed-hose-{scroll_count}",
+                        "section": "main",
+                    }
+                )
+            step3 = client.post(
+                f"/api/v1/research/{tid3}/step",
+                json={
+                    "page": {
+                        "url": f"https://{domain}/feed",
+                        "domain": domain,
+                        "title": "Hydraulic Hose Feed",
+                        "page_hint": "listing",
+                        "has_infinite_scroll": True,
+                        "candidate_links": list(all_links),
+                    }
+                },
+            ).json()
+        else:
+            u = act["target_url"]
+            num = u.rsplit("-", 1)[-1]
+            step3 = client.post(
+                f"/api/v1/research/{tid3}/step",
+                json={
+                    "requested_url": u,
+                    "page": {
+                        "url": u,
+                        "domain": domain,
+                        "title": f"Hydraulic Hose Feed {num}",
+                        "page_hint": "detail",
+                        "main_text": f"Hydraulic Hose Feed {num}\nPrice: $29.99",
+                    },
+                },
+            ).json()
+    assert scroll_count == 9  # 7 productive scrolls + 2 empty scrolls -> automatic stop!
+    assert len(step3["task"]["records"]) == 8  # Initial item + 7 scrolled items!
+
+    # --- Fix #5: Single-page HTML data table extracts ALL rows without collapsing by shared URL ---
+    plan4 = client.post(
+        "/api/v1/research/plan",
+        json={
+            "objective": "Find all hydraulic hoses in this table and collect product names, product codes, diameters, and prices.",
+            "initial_page": {
+                "url": f"https://{domain}/hose-price-table",
+                "domain": domain,
+                "title": "Hydraulic Hose Specification & Price Table",
+                "page_hint": "listing",
+                "candidate_links": [],
+                "table_rows": [
+                    {"Product Name": "Hydraulic Hose 24in", "Product Code": "HH-24", "Diameter": "1/2 in", "Price": "$18.50"},
+                    {"Product Name": "Hydraulic Hose 36in", "Product Code": "HH-36", "Diameter": "1/2 in", "Price": "$24.00"},
+                    {"Product Name": "Hydraulic Hose 48in", "Product Code": "HH-48", "Diameter": "3/4 in", "Price": "$32.75"},
+                    {"Product Name": "Hydraulic Hose 60in", "Product Code": "HH-60", "Diameter": "3/4 in", "Price": "$39.99"},
+                ],
+            },
+        },
+    ).json()
+    tid4 = plan4["id"]
+    step4 = client.post(f"/api/v1/research/{tid4}/start").json()
+    assert step4["next_action"]["action_type"] == "finish"
+    assert len(step4["task"]["records"]) == 4
+    table_codes = {r["data"]["product_code"] for r in step4["task"]["records"]}
+    assert table_codes == {"HH-24", "HH-36", "HH-48", "HH-60"}
+
+
+
 
 
 

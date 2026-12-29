@@ -283,6 +283,102 @@ function extractStructuredBlocks(
   return blocks;
 }
 
+/**
+ * Extract multi-row HTML data tables (e.g. price lists, part directories, comparison charts)
+ * where each body row represents one entity and columns are defined by <thead> / <th> headers.
+ * Deliberately skips 2-column vertical "Label | Value" spec tables on detail pages.
+ */
+function extractTableRows(
+  doc: Document,
+  isLiveDoc: boolean,
+  pageUrl: string
+): Record<string, string>[] {
+  const rowsOut: Record<string, string>[] = [];
+  const MAX_ROWS = 500;
+
+  for (const table of Array.from(doc.querySelectorAll("table"))) {
+    if (rowsOut.length >= MAX_ROWS) break;
+    if (!isVisibleInLiveDoc(table, isLiveDoc)) continue;
+    const sec = classifySection(table, doc);
+    if (sec === "sidebar" || sec === "footer") continue;
+
+    // Identify column headers from <thead> or a first row composed of <th> cells
+    let headerRow: Element | null = table.querySelector("thead tr");
+    let headerCells: Element[] = headerRow
+      ? Array.from(headerRow.querySelectorAll("th, td"))
+      : [];
+    if (headerCells.length < 2) {
+      const firstTr = table.querySelector("tr");
+      if (firstTr) {
+        const ths = Array.from(firstTr.querySelectorAll("th"));
+        if (ths.length >= 2 && ths.length === firstTr.querySelectorAll("th, td").length) {
+          headerRow = firstTr;
+          headerCells = ths;
+        }
+      }
+    }
+    if (!headerRow || headerCells.length < 2) continue;
+
+    const headers = headerCells.map((cell, idx) => {
+      const txt = ((isLiveDoc ? (cell as HTMLElement).innerText : cell.textContent) || "")
+        .replace(/\s+/g, " ")
+        .trim();
+      return txt.slice(0, 60) || `Column ${idx + 1}`;
+    });
+
+    const bodyRows = Array.from(table.querySelectorAll("tbody tr, tr")).filter(
+      (tr) => tr !== headerRow && !tr.closest("thead") && !tr.closest("tfoot")
+    );
+    // Require at least 2 body rows for 3+ col tables, or 3+ body rows for 2-col tables
+    const minBodyRows = headers.length >= 3 ? 2 : 3;
+    if (bodyRows.length < minBodyRows) continue;
+
+    for (const tr of bodyRows) {
+      if (rowsOut.length >= MAX_ROWS) break;
+      if (!isVisibleInLiveDoc(tr, isLiveDoc)) continue;
+      const cells = Array.from(tr.querySelectorAll("td, th"));
+      if (cells.length < 2) continue;
+
+      const rowObj: Record<string, string> = {};
+      let nonEmptyCount = 0;
+      let rowHref: string | null = null;
+      let rowImg: string | null = null;
+
+      for (let i = 0; i < Math.min(headers.length, cells.length); i++) {
+        const cell = cells[i];
+        const val = ((isLiveDoc ? (cell as HTMLElement).innerText : cell.textContent) || "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 400);
+        if (val) {
+          rowObj[headers[i]] = val;
+          nonEmptyCount += 1;
+        }
+        if (!rowHref) {
+          const a = cell.querySelector("a[href]");
+          if (a) {
+            rowHref = resolveHref(a.getAttribute("href") || "", pageUrl);
+          }
+        }
+        if (!rowImg) {
+          const img = cell.querySelector("img");
+          if (img) {
+            rowImg = getImgSrc(img, pageUrl);
+          }
+        }
+      }
+
+      if (nonEmptyCount >= 2) {
+        if (rowHref) rowObj["__row_url__"] = rowHref;
+        if (rowImg) rowObj["__row_image__"] = rowImg;
+        rowsOut.push(rowObj);
+      }
+    }
+  }
+
+  return rowsOut;
+}
+
 function extractMainText(doc: Document, isLiveDoc: boolean): string {
   const root = doc.querySelector("main, article, [role='main']") || doc.body;
   if (!root) return "";
@@ -805,6 +901,7 @@ function buildSnapshotFromDocument(
 
   const mainText = extractMainText(doc, isLiveDoc);
   const structuredBlocks = extractStructuredBlocks(doc, isLiveDoc);
+  const tableRows = extractTableRows(doc, isLiveDoc, pageUrl);
   const pathLower = parsedUrl.pathname.toLowerCase();
   const hasQueryParam = /[?&](q|query|search|s|keyword)=/i.test(parsedUrl.search);
   const isSearchUrl = hasQueryParam || /search|catalogsearch/i.test(pathLower);
@@ -867,6 +964,7 @@ function buildSnapshotFromDocument(
     pagination_controls: paginationControls,
     main_text: mainText,
     structured_blocks: structuredBlocks,
+    table_rows: tableRows,
     has_infinite_scroll: hasInfiniteScroll,
     detected_blocker: detectBlocker(doc, isLiveDoc),
   };
@@ -1025,6 +1123,7 @@ async function fastFetchSnapshot(
       snapshot.detected_blocker !== "none" ||
       (!looksLikeLoadingShell &&
         (snapshot.structured_blocks.length >= 1 ||
+          (snapshot.table_rows?.length || 0) >= 2 ||
           mainSectionLinks >= 2 ||
           snapshot.main_text.length >= 300));
 
