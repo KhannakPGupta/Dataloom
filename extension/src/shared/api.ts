@@ -62,11 +62,16 @@ export async function saveExtensionSettings(
   return next;
 }
 
+async function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function apiFetch<T>(
   path: string,
   options: RequestInit = {},
   includeCustomKey = false,
-  timeoutMs = 50_000
+  timeoutMs = 50_000,
+  maxRetries = 2
 ): Promise<T> {
   const settings = await getExtensionSettings();
   const headers = new Headers(options.headers || {});
@@ -77,39 +82,62 @@ async function apiFetch<T>(
     headers.set("X-User-Gemini-Key", settings.userGeminiKey);
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  let response: Response;
-  try {
-    response = await fetch(`${settings.apiBaseUrl}${path}`, {
-      ...options,
-      headers,
-      signal: controller.signal,
-    });
-  } catch (err) {
-    if (err instanceof DOMException && err.name === "AbortError") {
-      throw new Error("Request timed out waiting for AI backend. Click Resume or Stop.");
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
-  }
+  let lastError: Error | null = null;
 
-  if (!response.ok) {
-    let detail = `Request failed (${response.status})`;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let response: Response;
     try {
-      const errBody = (await response.json()) as { detail?: string };
-      if (errBody.detail) detail = errBody.detail;
-    } catch {
-      // ignore non-JSON error body
+      response = await fetch(`${settings.apiBaseUrl}${path}`, {
+        ...options,
+        headers,
+        signal: controller.signal,
+      });
+    } catch (err) {
+      clearTimeout(timer);
+      const isAbort = err instanceof DOMException && err.name === "AbortError";
+      lastError = isAbort
+        ? new Error("Request timed out waiting for AI backend. Click Resume or Stop.")
+        : err instanceof Error
+        ? err
+        : new Error("Network error communicating with AI backend.");
+      if (attempt < maxRetries) {
+        await sleepMs(1500 * (attempt + 1));
+        continue;
+      }
+      throw lastError;
+    } finally {
+      clearTimeout(timer);
     }
-    throw new Error(detail);
+
+    // Retry transient Render cold-starts / gateway blips (502, 503, 504)
+    if (
+      (response.status === 502 || response.status === 503 || response.status === 504) &&
+      attempt < maxRetries
+    ) {
+      await sleepMs(2000 * (attempt + 1));
+      continue;
+    }
+
+    if (!response.ok) {
+      let detail = `Request failed (${response.status})`;
+      try {
+        const errBody = (await response.json()) as { detail?: string };
+        if (errBody.detail) detail = errBody.detail;
+      } catch {
+        // ignore non-JSON error body
+      }
+      throw new Error(detail);
+    }
+
+    if (response.status === 204) {
+      return undefined as T;
+    }
+    return (await response.json()) as T;
   }
 
-  if (response.status === 204) {
-    return undefined as T;
-  }
-  return (await response.json()) as T;
+  throw lastError || new Error("Request failed after retries.");
 }
 
 export const api = {

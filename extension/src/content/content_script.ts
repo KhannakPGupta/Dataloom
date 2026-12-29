@@ -852,10 +852,18 @@ function capturePageSnapshot(): PageSnapshot {
   return buildSnapshotFromDocument(document, window.location.href, true);
 }
 
+// Adaptive batch concurrency (starts fast at 8; auto-throttles down to 3 if site shows 429/503)
+let adaptiveFetchConcurrency = 8;
+
+function sleepDelay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
- * Ultra-fast same-origin page fetch (~30-150ms vs ~3500ms full tab load).
+ * Ultra-fast same-origin page fetch (~30-150ms vs ~3500ms full tab load) with automatic
+ * retry on transient 502/503/504/429/timeout blips and adaptive throttling.
  * Returns `needsTabFallback: true` if the page looks like an empty JS SPA shell
- * so the service worker automatically opens it in the active tab instead.
+ * so the service worker automatically opens it in a background/live tab instead.
  */
 async function fastFetchSnapshot(
   targetUrl: string,
@@ -872,18 +880,48 @@ async function fastFetchSnapshot(
       return { ok: false, needsTabFallback: true };
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12_000);
-    let resp: Response;
-    try {
-      resp = await fetch(targetUrl, {
-        credentials: "include",
-        redirect: "follow",
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timer);
+    let resp: Response | null = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 14_000);
+      try {
+        resp = await fetch(targetUrl, {
+          credentials: "include",
+          redirect: "follow",
+          signal: controller.signal,
+        });
+      } catch {
+        clearTimeout(timer);
+        if (attempt < 2) {
+          adaptiveFetchConcurrency = Math.max(3, adaptiveFetchConcurrency - 2);
+          await sleepDelay(600 * (attempt + 1) + Math.floor(Math.random() * 250));
+          continue;
+        }
+        return { ok: false, needsTabFallback: true, error: "Network/timeout during fast fetch." };
+      } finally {
+        clearTimeout(timer);
+      }
+
+      // Transient overload or rate-limit -> throttle concurrency & retry politely
+      if (resp.status === 429 || resp.status === 502 || resp.status === 503 || resp.status === 504) {
+        adaptiveFetchConcurrency = Math.max(2, Math.min(adaptiveFetchConcurrency - 2, 3));
+        if (attempt < 2) {
+          const retryAfter = Number(resp.headers.get("Retry-After") || "0");
+          const waitMs =
+            retryAfter > 0 && retryAfter <= 8
+              ? retryAfter * 1000
+              : 1000 * (attempt + 1) + Math.floor(Math.random() * 400);
+          await sleepDelay(waitMs);
+          continue;
+        }
+      }
+      break;
     }
+
+    if (!resp) {
+      return { ok: false, needsTabFallback: true, error: "No HTTP response." };
+    }
+
     if (resp.status === 429) {
       return {
         ok: true,
@@ -905,12 +943,12 @@ async function fastFetchSnapshot(
       };
     }
     if (!resp.ok) {
-      // Do NOT navigate the live Chrome tab away from an AJAX listing page for hard 404/5xx
-      // server errors (they stay broken in the live tab too and would break AJAX 'Next' buttons).
-      const isHardServerOrMissingError = resp.status === 404 || resp.status >= 500;
+      // Only skip live-tab fallback for truly permanent 404/410/500 errors; transient 502/503/504
+      // were already retried above and can still fall back cleanly if needed.
+      const isPermanentError = resp.status === 404 || resp.status === 410 || resp.status === 500;
       return {
         ok: false,
-        needsTabFallback: !isHardServerOrMissingError,
+        needsTabFallback: !isPermanentError,
         error: `HTTP ${resp.status}`,
       };
     }
@@ -1136,7 +1174,7 @@ if (!(window as unknown as Record<string, boolean>)[GLOBAL_FLAG]) {
 
     if (message.type === "CONTENT_FAST_FETCH_BATCH") {
       const listingSet = new Set(message.listingUrls || []);
-      void runWithConcurrency(message.urls, 8, async (url) => ({
+      void runWithConcurrency(message.urls, adaptiveFetchConcurrency, async (url) => ({
         url,
         ...(await fastFetchSnapshot(url, listingSet.has(url))),
       })).then((results) => sendResponse({ ok: true, results }));
