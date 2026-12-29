@@ -182,7 +182,16 @@ def build_entity_key(
     for key in name_candidates:
         val = normalized_data.get(key)
         if isinstance(val, str) and len(val.strip()) >= 3:
-            return f"name:{_slug_key(val)}"
+            name_slug = _slug_key(val)
+            # If two distinct SKUs share a short generic title (e.g. 'POWER STEERING HOSE'
+            # at /power-steering-hose-lr2162 vs /power-steering-hose-flr2161) and no explicit
+            # SKU column was extracted, preserve any distinct alphanumeric model/SKU token
+            # from the URL slug so they never silently collapse into 1 row.
+            path_slug = urlparse(canonical_url).path.rstrip("/").split("/")[-1].lower()
+            sku_tokens = re.findall(r"(?:[a-z]{1,5}\d{2,}|\d{3,}[a-z]{0,4})", path_slug)
+            if sku_tokens and len(val.strip().split()) <= 4:
+                return f"name:{name_slug}::sku:{sku_tokens[-1]}"
+            return f"name:{name_slug}"
 
     return f"url:{canonical_url}"
 

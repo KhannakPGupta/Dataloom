@@ -1246,6 +1246,151 @@ def test_umbrella_query_self_calibrates_to_semantic_listing_eval_across_pages() 
     assert len(step["task"]["records"]) == 5  # All 5 ATV parts collected across both pages!
 
 
+def test_audit_fixes_listing_retry_php_detail_url_blueprint_healing_and_generic_name_dedupe() -> None:
+    """Verify the 4 core backend audit fixes:
+    1. Failed listing/pagination page auto-retries with prefer_live_tab=True (chain never breaks!)
+    2. Product detail URL containing '?p=12345' is extracted as detail (NOT misclassified as search!)
+    3. Multi-sample blueprint healing learns missing columns when Detail #1 lacked them
+    4. Two distinct SKUs sharing a generic name ('POWER STEERING HOSE') do NOT collapse into 1 row
+    """
+    from app.engine.normalizer import build_entity_key
+    from app.models.research import ColumnSchema
+
+    # Fix #8: Generic product name with distinct URL SKU tokens stays 2 separate entity keys
+    gen_schema = DatasetSchema(
+        dataset_name="Steering Hoses",
+        primary_sheet="Results",
+        columns=[
+            ColumnSchema(key="product_name", label="Product Name", type="text"),
+            ColumnSchema(key="source_url", label="Source URL", type="url"),
+        ],
+    )
+    k1 = build_entity_key(
+        {"product_name": "POWER STEERING HOSE"},
+        gen_schema,
+        "https://durgaengineers.in/product-detail/power-steering-hose-lr2162",
+    )
+    k2 = build_entity_key(
+        {"product_name": "POWER STEERING HOSE"},
+        gen_schema,
+        "https://durgaengineers.in/product-detail/power-steering-hose-flr2161",
+    )
+    assert k1 != k2
+
+    # Fix #3, #4, #7: Listing retry + ?p=12345 detail URL + multi-sample blueprint healing
+    class _HealLLM(MockLLMClient):
+        def __init__(self) -> None:
+            self.extract_calls = 0
+
+        def extract_record(self, objective, schema, snapshot):
+            self.extract_calls += 1
+            return super().extract_record(objective, schema, snapshot)
+
+    llm = _HealLLM()
+    app = create_app(Settings(_env_file=None, llm_provider="mock"), llm_client=llm)
+    client = TestClient(app)
+    domain = "catalog.example"
+
+    plan = client.post(
+        "/api/v1/research/plan",
+        json={
+            "objective": "Find all hydraulic hoses and collect product names, product codes, diameters, pressure ratings, and prices.",
+            "initial_page": {
+                "url": f"https://{domain}/search?q=hydraulic+hose",
+                "domain": domain,
+                "title": "Hydraulic Hose Search Page 1",
+                "page_hint": "listing",
+                "candidate_links": [
+                    {
+                        "handle": "d1",
+                        "text": "Hydraulic Hose Sparse Sample",
+                        "href": f"https://{domain}/product.php?p=10001",
+                        "snippet": "$25.00",
+                        "section": "main",
+                    },
+                    {
+                        "handle": "d2",
+                        "text": "Hydraulic Hose Complete Specs",
+                        "href": f"https://{domain}/product.php?p=10002",
+                        "snippet": "$45.00",
+                        "section": "main",
+                    },
+                ],
+                "pagination_controls": [
+                    {
+                        "handle": "pg2",
+                        "role": "pagination",
+                        "text": "Next",
+                        "href": f"https://{domain}/search?page=2&q=hydraulic+hose",
+                        "section": "main",
+                    }
+                ],
+            },
+            "supports_batch": True,
+            "batch_size": 12,
+        },
+    ).json()
+    tid = plan["id"]
+
+    # Step 1: start -> detail #1 (?p=10001 — PHP detail URL with ?p=!)
+    s0 = client.post(f"/api/v1/research/{tid}/start").json()
+    assert s0["next_action"]["target_url"] == f"https://{domain}/product.php?p=10001"
+
+    # Detail #1 is SPARSE (missing product_code, diameter, pressure_rating!)
+    s1 = client.post(
+        f"/api/v1/research/{tid}/step",
+        json={
+            "page": {
+                "url": f"https://{domain}/product.php?p=10001",
+                "domain": domain,
+                "title": "Hydraulic Hose Sparse Sample",
+                "page_hint": "detail",
+                "main_text": "Hydraulic Hose Sparse Sample\nPrice: $25.00",
+            }
+        },
+    ).json()
+    # Must have extracted ?p=10001 as a detail record (NOT misclassified as search!)
+    assert len(s1["task"]["records"]) == 1
+
+    # Next batch has detail #2 (?p=10002) + Page 2 listing; simulate Page 2 failing once!
+    s2 = client.post(
+        f"/api/v1/research/{tid}/step-batch",
+        json={
+            "items": [
+                {
+                    "page": {
+                        "url": f"https://{domain}/product.php?p=10002",
+                        "domain": domain,
+                        "title": "Hydraulic Hose Complete Specs",
+                        "page_hint": "detail",
+                        "main_text": (
+                            "Hydraulic Hose Complete Specs — heavy duty agricultural and industrial "
+                            "hydraulic hose assembly engineered for high pressure farm machinery and "
+                            "continuous field service across wide temperature ranges.\n"
+                            "Product Code: HH-200\nDiameter: 1/2 in\nPressure Rating: 4000 PSI\nPrice: $45.00\n"
+                        ),
+                    }
+                },
+                {
+                    "page_error": "Transient HTTP 503",
+                    "failed_url": f"https://{domain}/search?page=2&q=hydraulic+hose",
+                },
+            ]
+        },
+    ).json()
+    # Multi-sample blueprint heal fired on Detail #2 (extract_calls == 2) and extracted all specs!
+    assert llm.extract_calls == 2
+    assert len(s2["task"]["records"]) == 2
+    rec2 = next(r for r in s2["task"]["records"] if r["data"].get("product_code") == "HH-200")
+    assert rec2["data"]["diameter"] == "1/2 in"
+
+    # Failed Page 2 listing was AUTOMATICALLY re-queued with prefer_live_tab=True (chain NOT broken!)
+    assert s2["next_action"]["action_type"] == "navigate"
+    assert s2["next_action"]["prefer_live_tab"] is True
+    assert "page=2" in s2["next_action"]["target_url"]
+
+
+
 
 
 
