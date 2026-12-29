@@ -7,6 +7,8 @@ import {
   Check,
   Sparkles,
   RotateCcw,
+  ChevronDown,
+  ChevronUp,
 } from "lucide-react";
 import {
   api,
@@ -32,6 +34,7 @@ export function App() {
   const [apiUrl, setApiUrl] = useState(DEFAULT_API_BASE_URL);
   const [userGeminiKey, setUserGeminiKey] = useState("");
   const [showSettings, setShowSettings] = useState(false);
+  const [showAdvancedSettings, setShowAdvancedSettings] = useState(false);
   const [settingsSaved, setSettingsSaved] = useState(false);
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -39,6 +42,7 @@ export function App() {
 
   const [objective, setObjective] = useState("");
   const [task, setTask] = useState<TaskSessionState | null>(null);
+  const [activityNote, setActivityNote] = useState<string | null>(null);
   const [forgetNotice, setForgetNotice] = useState<string | null>(null);
 
   const [busy, setBusy] = useState(false);
@@ -85,6 +89,9 @@ export function App() {
     const onMessage = (message: ExtensionMessage) => {
       if (message.type === "TASK_STATE_UPDATED") {
         setTask(message.task);
+        if (message.lastAction?.reason) {
+          setActivityNote(message.lastAction.reason);
+        }
       } else if (message.type === "LOOP_ERROR") {
         setError(message.message);
       }
@@ -190,6 +197,7 @@ export function App() {
       await api.updateConfig(task.id, schema);
       const started = await api.startTask(task.id);
       setTask(started.task);
+      setActivityNote(started.next_action.reason || null);
 
       await chrome.runtime.sendMessage({
         type: "START_RESEARCH_LOOP",
@@ -234,6 +242,7 @@ export function App() {
     try {
       const resumed = await api.resumeTask(task.id);
       setTask(resumed.task);
+      setActivityNote(resumed.next_action.reason || null);
       await chrome.runtime.sendMessage({
         type: "RESUME_RESEARCH_LOOP",
         taskId: task.id,
@@ -277,6 +286,7 @@ export function App() {
     try {
       const retried = await api.retryFailed(task.id);
       setTask(retried.task);
+      setActivityNote(retried.next_action.reason || null);
       await chrome.runtime.sendMessage({
         type: "RESUME_RESEARCH_LOOP",
         taskId: task.id,
@@ -349,7 +359,7 @@ export function App() {
     setTask(latest);
   }
 
-  async function handleForgetAndReset() {
+  async function handleForgetAndReset(keepPrompt = false) {
     if (task) {
       await chrome.runtime
         .sendMessage({
@@ -360,7 +370,10 @@ export function App() {
       await api.clearTask(task.id).catch(() => undefined);
     }
     setTask(null);
-    setObjective("");
+    setActivityNote(null);
+    if (!keepPrompt) {
+      setObjective("");
+    }
     setError(null);
   }
 
@@ -444,20 +457,6 @@ export function App() {
           </div>
 
           <div className="space-y-1">
-            <label className="block text-[11px] font-medium text-[#6E5446]">
-              Backend URL
-            </label>
-            <input
-              type="url"
-              required
-              value={apiUrl}
-              onChange={(e) => setApiUrl(e.target.value)}
-              placeholder={DEFAULT_API_BASE_URL}
-              className="silk-input w-full px-3 py-1.5 text-xs font-mono-silk"
-            />
-          </div>
-
-          <div className="space-y-1">
             <label className="flex items-center gap-1.5 text-[11px] font-medium text-[#6E5446]">
               <KeyRound className="w-3 h-3 text-[#A64B2A]" />
               Your Own Gemini API Key (optional)
@@ -480,6 +479,48 @@ export function App() {
                 Get free key
               </a>
             </p>
+          </div>
+
+          <div className="pt-1 border-t border-[#A64B2A]/10">
+            <button
+              type="button"
+              onClick={() => setShowAdvancedSettings((v) => !v)}
+              className="w-full flex items-center justify-between text-[11px] text-[#856B5C] hover:text-[#261C17] transition"
+            >
+              <span>Advanced</span>
+              {showAdvancedSettings ? (
+                <ChevronUp className="w-3 h-3" />
+              ) : (
+                <ChevronDown className="w-3 h-3" />
+              )}
+            </button>
+
+            {showAdvancedSettings && (
+              <div className="mt-2 space-y-1">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-medium text-[#6E5446]">
+                    Backend URL
+                  </label>
+                  {apiUrl !== DEFAULT_API_BASE_URL && (
+                    <button
+                      type="button"
+                      onClick={() => setApiUrl(DEFAULT_API_BASE_URL)}
+                      className="text-[10px] underline text-[#A64B2A]"
+                    >
+                      Reset default
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="url"
+                  required
+                  value={apiUrl}
+                  onChange={(e) => setApiUrl(e.target.value)}
+                  placeholder={DEFAULT_API_BASE_URL}
+                  className="silk-input w-full px-3 py-1.5 text-xs font-mono-silk"
+                />
+              </div>
+            )}
           </div>
 
           <button
@@ -526,6 +567,12 @@ export function App() {
                   required
                   value={objective}
                   onChange={(e) => setObjective(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && objective.trim() && !busy) {
+                      e.preventDefault();
+                      e.currentTarget.form?.requestSubmit();
+                    }
+                  }}
                   placeholder="Describe what you want to find and which details to collect into Excel..."
                   className="w-full bg-transparent text-xs leading-relaxed text-[#261C17] placeholder:text-[#A08677] resize-none outline-none"
                 />
@@ -569,7 +616,7 @@ export function App() {
             busy={busy}
             onApproveAndStart={handleApproveAndStart}
             onBack={() => {
-              void handleForgetAndReset();
+              void handleForgetAndReset(true);
             }}
           />
         ) : (
@@ -582,6 +629,7 @@ export function App() {
 
             <ProgressView
               task={task}
+              activityNote={activityNote}
               busy={busy}
               onPause={handlePause}
               onResume={handleResume}
@@ -589,7 +637,7 @@ export function App() {
               onRetryFailed={handleRetryFailed}
             />
 
-            {(task.records.length > 0 || task.status !== "running") && (
+            {task.status !== "running" && (
               <ResultsExportView
                 task={task}
                 onDownload={handleDownload}
@@ -602,7 +650,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => {
-                  void handleForgetAndReset();
+                  void handleForgetAndReset(false);
                 }}
                 className="silk-btn-secondary w-full inline-flex items-center justify-center gap-1.5 text-xs font-medium py-2.5"
               >

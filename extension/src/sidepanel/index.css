@@ -111,16 +111,35 @@ body {
   border-color: #c7a991;
 }
 
-@keyframes threadDrift {
-  from {
-    stroke-dashoffset: 64;
+@keyframes threadShuttleA {
+  0% {
+    stroke-dashoffset: 360;
   }
-  to {
+  100% {
     stroke-dashoffset: 0;
   }
 }
 
-.anim-thread-drift {
-  stroke-dasharray: 4 6;
-  animation: threadDrift 4.5s linear infinite;
+@keyframes threadShuttleB {
+  0% {
+    stroke-dashoffset: 0;
+  }
+  100% {
+    stroke-dashoffset: 360;
+  }
+}
+
+.anim-thread-a {
+  stroke-dasharray: 84 276;
+  animation: threadShuttleA 2.8s ease-in-out infinite;
+}
+
+.anim-thread-b {
+  stroke-dasharray: 64 296;
+  animation: threadShuttleB 3.4s ease-in-out infinite;
+}
+
+.anim-thread-c {
+  stroke-dasharray: 108 252;
+  animation: threadShuttleA 4.1s ease-in-out infinite;
 }

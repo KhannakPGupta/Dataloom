@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Download,
   Trash2,
@@ -6,6 +6,7 @@ import {
   Edit3,
   ChevronDown,
   ChevronUp,
+  Search,
 } from "lucide-react";
 import type { ExportFormat, TaskSessionState } from "../../shared/types";
 
@@ -42,6 +43,7 @@ export function ResultsExportView({
   const [autoForget, setAutoForget] = useState(true);
   const [includeImages, setIncludeImages] = useState(true);
   const [showTable, setShowTable] = useState(false);
+  const [filterQuery, setFilterQuery] = useState("");
   const [exporting, setExporting] = useState<ExportFormat | null>(null);
   const [downloadStatus, setDownloadStatus] = useState<string | null>(null);
   const [editingCell, setEditingCell] = useState<{
@@ -49,6 +51,11 @@ export function ResultsExportView({
     colKey: string;
     value: string;
   } | null>(null);
+
+  useEffect(() => {
+    setFilename(defaultName || "Dataloom_Export");
+    setFilterQuery("");
+  }, [task.id, defaultName]);
 
   const imageCount = task.records.filter((r) => Boolean(r.image_url)).length;
 
@@ -73,9 +80,20 @@ export function ResultsExportView({
     setEditingCell(null);
   }
 
-  const visibleCols = task.schema_def.columns.slice(0, 6);
-  const previewRecords = task.records.slice(0, MAX_PREVIEW_ROWS);
-  const isTruncatedPreview = task.records.length > MAX_PREVIEW_ROWS;
+  const visibleCols = task.schema_def.columns;
+  const normalizedFilter = filterQuery.trim().toLowerCase();
+  const filteredRecords = normalizedFilter
+    ? task.records.filter((rec) =>
+        visibleCols.some((col) => {
+          const val = rec.data[col.key];
+          if (val === null || val === undefined) return false;
+          const str = Array.isArray(val) ? val.join(" ") : String(val);
+          return str.toLowerCase().includes(normalizedFilter);
+        })
+      )
+    : task.records;
+  const previewRecords = filteredRecords.slice(0, MAX_PREVIEW_ROWS);
+  const isTruncatedPreview = filteredRecords.length > MAX_PREVIEW_ROWS;
 
   return (
     <div className="space-y-3">
@@ -102,10 +120,11 @@ export function ResultsExportView({
                 className="accent-[#A64B2A] rounded"
               />
               <span>
-                Include images in Excel{" "}
+                {task.records.length > 400
+                  ? "Include image links in Excel"
+                  : "Embed thumbnails in Excel"}{" "}
                 <span className="text-[#9A7E6E]">
-                  ({imageCount.toLocaleString()} found
-                  {task.records.length > 400 ? " · links" : ""})
+                  ({imageCount.toLocaleString()} found)
                 </span>
               </span>
             </label>
@@ -185,13 +204,25 @@ export function ResultsExportView({
         <div className="silk-card p-3.5 space-y-2">
           <div className="flex items-center justify-between text-[11px] text-[#7A6052]">
             <span className="font-medium text-[#261C17]">
-              Collected Rows ({task.records.length.toLocaleString()})
+              Collected Rows ({filteredRecords.length.toLocaleString()}
+              {normalizedFilter ? ` of ${task.records.length.toLocaleString()}` : ""})
             </span>
             <span>
               {isTruncatedPreview
                 ? `Showing first ${MAX_PREVIEW_ROWS}`
                 : "Click cell to edit"}
             </span>
+          </div>
+
+          <div className="relative">
+            <Search className="w-3 h-3 text-[#9A7E6E] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={filterQuery}
+              onChange={(e) => setFilterQuery(e.target.value)}
+              placeholder="Filter preview rows…"
+              className="silk-input w-full pl-7 pr-2.5 py-1 text-[11px]"
+            />
           </div>
 
           <div className="overflow-x-auto max-h-60 overflow-y-auto rounded-xl border border-[#E5D4C3] bg-white/90">

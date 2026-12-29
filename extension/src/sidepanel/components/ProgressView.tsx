@@ -13,6 +13,7 @@ import type { TaskSessionState } from "../../shared/types";
 
 interface ProgressViewProps {
   task: TaskSessionState;
+  activityNote?: string | null;
   busy: boolean;
   onPause: () => Promise<void>;
   onResume: () => Promise<void>;
@@ -22,6 +23,7 @@ interface ProgressViewProps {
 
 export function ProgressView({
   task,
+  activityNote,
   busy,
   onPause,
   onResume,
@@ -48,18 +50,6 @@ export function ProgressView({
   const mins = Math.floor(elapsedSec / 60);
   const secs = String(elapsedSec % 60).padStart(2, "0");
 
-  const totalDiscovered = task.stats.pages_visited + task.stats.queued_pages;
-  const progressPct = isCompleted
-    ? 100
-    : totalDiscovered > 0
-    ? Math.min(99, Math.round((task.stats.pages_visited / totalDiscovered) * 100))
-    : 0;
-
-  // Compute SVG thread lengths out of 280 viewBox width
-  const threadMain = Math.max(12, Math.round((progressPct / 100) * 280));
-  const threadMid = Math.max(8, Math.round((progressPct / 100) * 268));
-  const threadSub = Math.min(280, Math.max(16, Math.round((progressPct / 100) * 286)));
-
   // Pick newest collected record for the quiet single-line ticker below
   const latestRecord = task.records[task.records.length - 1];
   const primaryCol = task.schema_def.columns[0];
@@ -82,6 +72,16 @@ export function ProgressView({
     : task.status === "stopped"
     ? "Stopped"
     : "Weaving dataset";
+
+  const rightMetaLabel = isCompleted
+    ? `Done in ${mins}:${secs}`
+    : isRunning
+    ? `${mins}:${secs} · ${task.stats.queued_pages} queued`
+    : task.stats.queued_pages > 0
+    ? `${mins}:${secs} · ${task.stats.queued_pages} queued`
+    : `${mins}:${secs}`;
+
+  const recentErrors = task.errors.slice(-8).reverse();
 
   return (
     <div className="space-y-3">
@@ -109,9 +109,7 @@ export function ProgressView({
             {statusLabel}
           </span>
           <span className="font-mono-silk text-[11px] text-[#7A6052]">
-            {isCompleted
-              ? `100% · ${mins}:${secs}`
-              : `${progressPct}% · ${task.stats.queued_pages} left`}
+            {rightMetaLabel}
           </span>
         </div>
 
@@ -122,48 +120,57 @@ export function ProgressView({
           </div>
           <div className="text-xs text-[#7A6052] mt-1.5">
             {isCompleted
-              ? "records ready for Excel"
+              ? task.stats.records_extracted === 1
+                ? "record ready for Excel"
+                : "records ready for Excel"
               : task.stats.records_extracted === 1
               ? "record collected so far"
               : "records collected so far"}
           </div>
+          {isRunning && activityNote && (
+            <div
+              className="text-[11px] text-[#9A7E6E] mt-1 truncate"
+              title={activityNote}
+            >
+              {activityNote}
+            </div>
+          )}
         </div>
 
-        {/* Delicate 3-Strand Woven Silk Threads Progress */}
+        {/* Delicate 3-Strand Woven Silk Threads (continuous loom motion while running) */}
         <svg className="w-full h-7" viewBox="0 0 280 28" fill="none">
           <line x1="0" y1="7" x2="280" y2="7" stroke="#E8D8CA" strokeWidth="2" strokeLinecap="round" />
           <line
+            className={isRunning ? "anim-thread-a" : ""}
             x1="0"
             y1="7"
-            x2={threadMain}
+            x2="280"
             y2="7"
-            stroke={isCompleted ? "#2E7D54" : "#A64B2A"}
+            stroke={isCompleted ? "#2E7D54" : isRunning ? "#A64B2A" : "#C9B09E"}
             strokeWidth="2.5"
             strokeLinecap="round"
-            style={{ transition: "all 320ms ease" }}
           />
           <line x1="0" y1="15" x2="280" y2="15" stroke="#E8D8CA" strokeWidth="2" strokeLinecap="round" />
           <line
+            className={isRunning ? "anim-thread-b" : ""}
             x1="0"
             y1="15"
-            x2={threadMid}
+            x2="280"
             y2="15"
-            stroke={isCompleted ? "#4B9970" : "#C97954"}
+            stroke={isCompleted ? "#4B9970" : isRunning ? "#C97954" : "#D6C1B1"}
             strokeWidth="2.5"
             strokeLinecap="round"
-            style={{ transition: "all 320ms ease" }}
           />
           <line x1="0" y1="23" x2="280" y2="23" stroke="#E8D8CA" strokeWidth="2" strokeLinecap="round" />
           <line
-            className={isRunning ? "anim-thread-drift" : ""}
+            className={isRunning ? "anim-thread-c" : ""}
             x1="0"
             y1="23"
-            x2={threadSub}
+            x2="280"
             y2="23"
-            stroke={isCompleted ? "#2E7D54" : "#A64B2A"}
+            stroke={isCompleted ? "#2E7D54" : isRunning ? "#A64B2A" : "#C9B09E"}
             strokeWidth="2"
             strokeLinecap="round"
-            style={{ transition: "all 320ms ease" }}
           />
         </svg>
 
@@ -176,6 +183,7 @@ export function ProgressView({
           >
             <span>
               {task.stats.pages_visited} pages visited · {pagesPerSec} pg/s
+              {task.stats.pages_failed > 0 ? ` · ${task.stats.pages_failed} failed` : ""}
             </span>
             <span className="inline-flex items-center gap-0.5">
               Details{" "}
@@ -213,6 +221,23 @@ export function ProgressView({
               {task.current_url && (
                 <div className="truncate text-[10px] text-[#8C7263]" title={task.current_url}>
                   {task.current_url}
+                </div>
+              )}
+              {recentErrors.length > 0 && (
+                <div className="pt-2 mt-1 border-t border-[#A64B2A]/10 space-y-1">
+                  <div className="text-[10px] font-semibold text-[#922C23] font-sans">
+                    Failed Pages ({task.errors.length})
+                  </div>
+                  <div className="max-h-24 overflow-y-auto space-y-1 pr-0.5">
+                    {recentErrors.map((errMsg, idx) => (
+                      <div
+                        key={idx}
+                        className="text-[10px] text-[#922C23] break-all leading-snug"
+                      >
+                        {errMsg}
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
