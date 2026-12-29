@@ -109,6 +109,64 @@ async function captureTabSnapshot(tabId: number): Promise<PageSnapshot> {
  * is still populating its product grid via AJAX/React (e.g. $.ajax -> #content_block).
  * Resolves immediately on fast SSR pages!
  */
+function listingFingerprint(snap: PageSnapshot): string {
+  const mainHrefs = snap.candidate_links
+    .filter((l) => l.section === "main" && l.href)
+    .slice(0, 12)
+    .map((l) => l.href)
+    .join("|");
+  return `${snap.url}::${mainHrefs}`;
+}
+
+/**
+ * Wait after clicking an in-place AJAX 'Next' / 'Load More' control until EITHER the URL
+ * changes OR the product links on screen actually update (never re-snapshotting stale Page 1!).
+ */
+async function capturePaginatedSnapshotWithChangeWait(
+  tabId: number,
+  previousFingerprint: string,
+  maxWaitMs = 6000
+): Promise<PageSnapshot> {
+  const deadline = Date.now() + maxWaitMs;
+  await sleep(350);
+  let snap = await captureTabSnapshot(tabId);
+  while (Date.now() < deadline) {
+    if (snap.detected_blocker !== "none") return snap;
+    const fp = listingFingerprint(snap);
+    const mainCount = snap.candidate_links.filter((l) => l.section === "main").length;
+    if (fp !== previousFingerprint && mainCount > 0) {
+      return snap;
+    }
+    await sleep(400);
+    snap = await captureTabSnapshot(tabId);
+  }
+  return snap;
+}
+
+/**
+ * Open a JS-rendered detail URL in a temporary background tab, snapshot it, and close it
+ * immediately so the user's active listing tab (and any AJAX pagination handles) stay intact!
+ */
+async function captureUrlInBackgroundTab(url: string): Promise<PageSnapshot> {
+  let bgTabId: number | undefined;
+  try {
+    const created = await chrome.tabs.create({ url, active: false });
+    bgTabId = created.id;
+    if (!bgTabId) {
+      throw new Error("Could not open background tab.");
+    }
+    await waitForTabNavigationOrSettle(bgTabId, undefined, 15000);
+    await sleep(350);
+    return await captureTabSnapshot(bgTabId);
+  } finally {
+    if (bgTabId !== undefined) {
+      chrome.tabs.remove(bgTabId).catch(() => {
+        // ignore if already closed
+      });
+    }
+  }
+}
+
 async function captureListingSnapshotWithAjaxWait(
   tabId: number,
   maxWaitMs = 3200
@@ -262,18 +320,23 @@ async function runResearchLoop(
           }
         }
 
-        // Fall back to active-tab loading only for JS-rendered SPA/AJAX URLs in this batch
+        // Fall back to tab rendering only for JS-rendered SPA/AJAX URLs in this batch.
+        // Detail URLs render in a temporary background tab so the active listing tab & AJAX
+        // pagination handles are NEVER clobbered!
         for (const url of fallbackUrls) {
           if (handle.cancelled) break;
           try {
-            const loadPromise = waitForTabNavigationOrSettle(tabId, undefined, 15000);
-            await chrome.tabs.update(tabId, { url });
-            await loadPromise;
-            await sleep(listingSet.has(url) ? 500 : 250);
-            const snap = listingSet.has(url)
-              ? await captureListingSnapshotWithAjaxWait(tabId)
-              : await captureTabSnapshot(tabId);
-            batchItems.push({ page: snap });
+            if (listingSet.has(url)) {
+              const loadPromise = waitForTabNavigationOrSettle(tabId, undefined, 15000);
+              await chrome.tabs.update(tabId, { url });
+              await loadPromise;
+              await sleep(500);
+              const snap = await captureListingSnapshotWithAjaxWait(tabId);
+              batchItems.push({ page: snap });
+            } else {
+              const snap = await captureUrlInBackgroundTab(url);
+              batchItems.push({ page: snap });
+            }
           } catch (tabErr) {
             batchItems.push({
               page_error:
@@ -310,6 +373,7 @@ async function runResearchLoop(
       let pageError: string | undefined;
       let fastSnapshot: PageSnapshot | undefined;
       let expectAjaxListingAfterNav = false;
+      let paginateBeforeFingerprint: string | null = null;
 
       try {
         if (currentAction.action_type === "navigate" && currentAction.target_url) {
@@ -323,7 +387,7 @@ async function runResearchLoop(
             (isListingTarget && spaListingDomains.has(getHost(currentAction.target_url)));
 
           // Try ultra-fast same-origin HTML fetch first (~30-150ms); automatically falls back
-          // to full browser-tab navigation if the page is a client-rendered JS SPA.
+          // to background-tab (for detail pages) or active-tab (for listing pages) on SPAs.
           let usedFastFetch = false;
           if (!mustUseLiveTab) {
             try {
@@ -348,10 +412,15 @@ async function runResearchLoop(
           }
 
           if (!usedFastFetch) {
-            const loadPromise = waitForTabNavigationOrSettle(tabId, undefined, 15000);
-            await chrome.tabs.update(tabId, { url: currentAction.target_url });
-            await loadPromise;
-            await sleep(isListingTarget || currentAction.prefer_live_tab ? 550 : 250);
+            if (!isListingTarget && !currentAction.prefer_live_tab) {
+              // Render SPA detail page in a temporary background tab to preserve active listing tab
+              fastSnapshot = await captureUrlInBackgroundTab(currentAction.target_url);
+            } else {
+              const loadPromise = waitForTabNavigationOrSettle(tabId, undefined, 15000);
+              await chrome.tabs.update(tabId, { url: currentAction.target_url });
+              await loadPromise;
+              await sleep(550);
+            }
           }
         } else if (
           currentAction.action_type === "search" ||
@@ -363,14 +432,18 @@ async function runResearchLoop(
             currentAction.action_type === "search" ||
             currentAction.action_type === "paginate";
           const beforeTab = await chrome.tabs.get(tabId).catch(() => null);
+          if (currentAction.action_type === "paginate") {
+            const beforeSnap = await captureTabSnapshot(tabId).catch(() => null);
+            if (beforeSnap) {
+              paginateBeforeFingerprint = listingFingerprint(beforeSnap);
+            }
+          }
           const loadPromise =
             currentAction.action_type === "scroll"
               ? sleep(700)
-              : waitForTabNavigationOrSettle(
-                  tabId,
-                  beforeTab?.url,
-                  currentAction.action_type === "paginate" ? 6000 : 10000
-                );
+              : currentAction.action_type === "paginate"
+              ? sleep(250)
+              : waitForTabNavigationOrSettle(tabId, beforeTab?.url, 10000);
 
           const execRes = await sendToContentScript<{
             ok: boolean;
@@ -387,18 +460,19 @@ async function runResearchLoop(
 
           if (execRes.targetUrl) {
             failedUrl = execRes.targetUrl;
+            paginateBeforeFingerprint = null;
             const navPromise = waitForTabNavigationOrSettle(tabId, beforeTab?.url, 15000);
             await chrome.tabs.update(tabId, { url: execRes.targetUrl });
             await navPromise;
+            await sleep(500);
           } else {
             await loadPromise;
+            if (currentAction.action_type === "search") {
+              await sleep(700);
+            } else if (currentAction.action_type === "click") {
+              await sleep(250);
+            }
           }
-          await sleep(
-            currentAction.action_type === "search" ||
-              currentAction.action_type === "paginate"
-              ? 700
-              : 250
-          );
         }
       } catch (navErr) {
         pageError = navErr instanceof Error ? navErr.message : "Navigation error.";
@@ -416,7 +490,9 @@ async function runResearchLoop(
         stepRes = await api.submitStep(taskId, { page: fastSnapshot });
       } else {
         try {
-          const snapshot = expectAjaxListingAfterNav
+          const snapshot = paginateBeforeFingerprint
+            ? await capturePaginatedSnapshotWithChangeWait(tabId, paginateBeforeFingerprint)
+            : expectAjaxListingAfterNav
             ? await captureListingSnapshotWithAjaxWait(tabId)
             : await captureTabSnapshot(tabId);
           stepRes = await api.submitStep(taskId, { page: snapshot });
