@@ -16,7 +16,7 @@ from app.engine.llm_client import (
     _keyword_match_score,
     _strip_sidebar_recommendations,
 )
-from app.engine.normalizer import canonicalize_url
+from app.engine.normalizer import canonicalize_url, dedupe_url_key
 from app.models.research import (
     DatasetSchema,
     FieldExtractionRule,
@@ -335,7 +335,8 @@ def pick_next_pagination_control(
     to the first unvisited numbered page link.
     """
     visited = visited_canonicals or set()
-    current_canonical = canonicalize_url(snapshot.url)
+    visited_keys = {dedupe_url_key(u) for u in visited} | visited
+    current_key = dedupe_url_key(snapshot.url)
     pagination_url: str | None = None
     pagination_handle: str | None = None
 
@@ -347,12 +348,12 @@ def pick_next_pagination_control(
         is_next = any(tok in label for tok in ("next", "more", "›", "»"))
         if is_next:
             if pg.href:
-                cand = canonicalize_url(pg.href, base_url=snapshot.url)
-                if cand != current_canonical and cand not in visited:
+                cand_key = dedupe_url_key(pg.href, base_url=snapshot.url)
+                if cand_key != current_key and cand_key not in visited_keys:
                     pagination_url = pg.href
                     break
                 # If a "Next" link uses href="#" / same URL, treat it as a clickable JS handle
-                if cand == current_canonical and pg.handle and pagination_handle is None:
+                if cand_key == current_key and pg.handle and pagination_handle is None:
                     pagination_handle = pg.handle
             elif pg.handle and pagination_handle is None:
                 pagination_handle = pg.handle
@@ -364,8 +365,8 @@ def pick_next_pagination_control(
             if any(bad in label for bad in ("prev", "previous", "‹", "«", "first")):
                 continue
             if pg.href:
-                cand = canonicalize_url(pg.href, base_url=snapshot.url)
-                if cand != current_canonical and cand not in visited:
+                cand_key = dedupe_url_key(pg.href, base_url=snapshot.url)
+                if cand_key != current_key and cand_key not in visited_keys:
                     pagination_url = pg.href
                     break
             elif pg.handle and pagination_handle is None:
@@ -384,11 +385,11 @@ def pick_backup_pagination_urls(
     """Return up to `max_extra` upcoming unvisited numbered pagination URLs as resilience anchors
     so a single broken page halfway through a 50-page crawl never snaps the pagination chain.
     """
-    visited = set(visited_canonicals or set())
-    current_canonical = canonicalize_url(snapshot.url)
-    visited.add(current_canonical)
+    raw_visited = visited_canonicals or set()
+    visited = {dedupe_url_key(u) for u in raw_visited} | set(raw_visited)
+    visited.add(dedupe_url_key(snapshot.url))
     if primary_url:
-        visited.add(canonicalize_url(primary_url, base_url=snapshot.url))
+        visited.add(dedupe_url_key(primary_url, base_url=snapshot.url))
 
     extras: list[str] = []
     for pg in snapshot.pagination_controls:
@@ -402,9 +403,9 @@ def pick_backup_pagination_urls(
         # Only queue explicit numbered page links (e.g. '2', '3', 'Page 3') as backup anchors
         if not re.search(r"\b\d+\b", label):
             continue
-        cand = canonicalize_url(pg.href, base_url=snapshot.url)
-        if cand not in visited:
-            visited.add(cand)
+        cand_key = dedupe_url_key(pg.href, base_url=snapshot.url)
+        if cand_key not in visited:
+            visited.add(cand_key)
             extras.append(pg.href)
     return extras
 

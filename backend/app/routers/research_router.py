@@ -198,6 +198,7 @@ def submit_research_step(
         result = orchestrator.process_step(
             task_id=task_id,
             page=payload.page,
+            requested_url=payload.requested_url,
             page_error=payload.page_error,
             failed_url=payload.failed_url,
         )

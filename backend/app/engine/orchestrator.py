@@ -25,6 +25,7 @@ from app.engine.llm_client import (
 )
 from app.engine.normalizer import (
     canonicalize_url,
+    dedupe_url_key,
     extract_domain,
     merge_and_validate_record,
     same_domain,
@@ -126,7 +127,7 @@ def _detect_trusted_category_prefix(
     score, _ = _keyword_match_score(slug_and_title, keywords)
     if score >= min_m:
         base_path = parsed.path.rstrip("/")
-        return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}{base_path}"
+        return dedupe_url_key(f"{parsed.scheme.lower()}://{parsed.netloc.lower()}{base_path}")
     return None
 
 
@@ -320,7 +321,7 @@ class ResearchOrchestrator:
         # from a previous crawl), automatically jump back to Page 1 so nothing is missed!
         page_one_url = _reset_to_page_one_url(rt.initial_page.url)
         if page_one_url and rt.initial_page.page_hint in ("listing", "search", "unknown"):
-            rt.queued_page_types[canonicalize_url(page_one_url)] = "listing"
+            rt.queued_page_types[dedupe_url_key(page_one_url)] = "listing"
             return rt.state, NextAction(
                 action_type="navigate",
                 target_url=page_one_url,
@@ -371,11 +372,12 @@ class ResearchOrchestrator:
             if log.status == "failed":
                 log.status = "queued"
                 log.error_message = None
-                rt.visited_canonicals.discard(log.canonical_url)
-                rt.queued_canonicals.discard(log.canonical_url)
+                log_key = dedupe_url_key(log.url)
+                rt.visited_canonicals.discard(log_key)
+                rt.queued_canonicals.discard(log_key)
                 if log.url not in rt.url_queue:
                     rt.url_queue.append(log.url)
-                    rt.queued_canonicals.add(log.canonical_url)
+                    rt.queued_canonicals.add(log_key)
                 requeued += 1
 
         rt.state.stats.pages_failed = sum(
@@ -395,6 +397,7 @@ class ResearchOrchestrator:
         *,
         task_id: str,
         page: PageSnapshot | None = None,
+        requested_url: str | None = None,
         page_error: str | None = None,
         failed_url: str | None = None,
     ) -> tuple[TaskSessionState, NextAction] | None:
@@ -403,7 +406,11 @@ class ResearchOrchestrator:
             return None
 
         immediate_action = self._ingest_single_item(
-            rt, page=page, page_error=page_error, failed_url=failed_url
+            rt,
+            page=page,
+            requested_url=requested_url,
+            page_error=page_error,
+            failed_url=failed_url,
         )
         if immediate_action is not None:
             return rt.state, immediate_action
@@ -424,6 +431,7 @@ class ResearchOrchestrator:
             immediate_action = self._ingest_single_item(
                 rt,
                 page=item.page,
+                requested_url=item.requested_url,
                 page_error=item.page_error,
                 failed_url=item.failed_url,
             )
@@ -439,6 +447,7 @@ class ResearchOrchestrator:
         rt: _TaskRuntime,
         *,
         page: PageSnapshot | None,
+        requested_url: str | None = None,
         page_error: str | None,
         failed_url: str | None,
     ) -> NextAction | None:
@@ -450,11 +459,19 @@ class ResearchOrchestrator:
                 reason=f"Task is currently {state.status}.",
             )
 
+        req_key = dedupe_url_key(requested_url) if requested_url else None
+
         if page_error:
-            err_url = failed_url or state.current_url or state.start_url
-            canonical = canonicalize_url(err_url)
+            err_url = failed_url or requested_url or state.current_url or state.start_url
+            canonical = dedupe_url_key(err_url)
             rt.queued_canonicals.discard(canonical)
-            expected_err_kind = rt.queued_page_types.get(canonical, "unknown")
+            if req_key:
+                rt.queued_canonicals.discard(req_key)
+            expected_err_kind = (
+                rt.queued_page_types.get(canonical)
+                or (rt.queued_page_types.get(req_key) if req_key else None)
+                or "unknown"
+            )
 
             # Auto-retry failed listing/pagination pages up to 2 times (forcing live-tab on retry)
             # so a single transient glitch on Page 11 NEVER snaps the pagination chain for Pages 12-66!
@@ -462,6 +479,8 @@ class ResearchOrchestrator:
                 rt.listing_retries[canonical] = rt.listing_retries.get(canonical, 0) + 1
                 rt.force_live_tab_urls.add(canonical)
                 rt.visited_canonicals.discard(canonical)
+                if req_key:
+                    rt.visited_canonicals.discard(req_key)
                 if err_url not in rt.url_queue:
                     rt.url_queue.append(err_url)
                     rt.queued_canonicals.add(canonical)
@@ -486,7 +505,17 @@ class ResearchOrchestrator:
             return None
 
         state.current_url = page.url
-        canonical = canonicalize_url(page.url)
+        canonical = dedupe_url_key(page.url)
+
+        # Propagate queued metadata across HTTP 301/302 redirects (e.g. /p/123 -> /p/123-slug
+        # or http:// -> https://www.) so detail tags, Gemini approvals, previews & images never drop!
+        if req_key and req_key != canonical:
+            if req_key in rt.semantically_approved:
+                rt.semantically_approved.add(canonical)
+            if req_key in rt.listing_previews and canonical not in rt.listing_previews:
+                rt.listing_previews[canonical] = rt.listing_previews[req_key]
+            if req_key in rt.listing_images and canonical not in rt.listing_images:
+                rt.listing_images[canonical] = rt.listing_images[req_key]
 
         # Responsible browsing guardrail: NEVER bypass CAPTCHAs, logins, paywalls, or rate limits
         if page.detected_blocker != "none":
@@ -530,9 +559,14 @@ class ResearchOrchestrator:
 
         rt.visited_canonicals.add(canonical)
         rt.queued_canonicals.discard(canonical)
+        if req_key:
+            rt.visited_canonicals.add(req_key)
+            rt.queued_canonicals.discard(req_key)
         state.stats.pages_visited += 1
 
-        expected_kind = rt.queued_page_types.get(canonical)
+        expected_kind = rt.queued_page_types.get(canonical) or (
+            rt.queued_page_types.get(req_key) if req_key else None
+        )
         # Only treat URL as search/listing by pattern when it wasn't explicitly queued as a detail
         # product page (avoids misclassifying PHP/WordPress product URLs like product.php?p=12345!).
         is_explicit_search_path = any(
@@ -636,24 +670,24 @@ class ResearchOrchestrator:
 
             for link in page.candidate_links:
                 if link.href and link.image_url:
-                    l_canonical = canonicalize_url(link.href, base_url=page.url)
-                    if l_canonical not in rt.listing_images:
-                        rt.listing_images[l_canonical] = link.image_url
+                    l_key = dedupe_url_key(link.href, base_url=page.url)
+                    if l_key not in rt.listing_images:
+                        rt.listing_images[l_key] = link.image_url
 
             for preview in evaluation.listing_previews:
-                p_canonical = canonicalize_url(preview.url, base_url=page.url)
-                rt.listing_previews[p_canonical] = self._map_preview_fields(
+                p_key = dedupe_url_key(preview.url, base_url=page.url)
+                rt.listing_previews[p_key] = self._map_preview_fields(
                     preview.fields, state.schema_def
                 )
 
             for skipped in evaluation.skipped_links:
-                s_canonical = canonicalize_url(skipped.url, base_url=page.url)
-                if s_canonical not in rt.visited_canonicals:
+                s_key = dedupe_url_key(skipped.url, base_url=page.url)
+                if s_key not in rt.visited_canonicals:
                     state.stats.pages_skipped += 1
                     self._record_page_log(
                         rt,
                         url=skipped.url,
-                        canonical=s_canonical,
+                        canonical=s_key,
                         page_type="irrelevant",
                         status="skipped",
                         relevance_reason=skipped.reason,
@@ -672,22 +706,24 @@ class ResearchOrchestrator:
 
             for raw_cat in cat_urls_to_queue:
                 cat_full = canonicalize_url(raw_cat, base_url=page.url)
+                cat_key = dedupe_url_key(cat_full)
                 if not same_domain(cat_full, state.domain):
                     continue
-                if cat_full not in rt.trusted_category_prefixes:
-                    rt.trusted_category_prefixes.append(cat_full.split("?")[0].rstrip("/"))
+                cat_prefix = cat_key.split("?")[0].rstrip("/")
+                if cat_prefix not in rt.trusted_category_prefixes:
+                    rt.trusted_category_prefixes.append(cat_prefix)
                 if (
-                    cat_full not in rt.visited_canonicals
-                    and cat_full not in rt.queued_canonicals
+                    cat_key not in rt.visited_canonicals
+                    and cat_key not in rt.queued_canonicals
                 ):
                     # Prioritize category pages ahead of stray homepage featured items
                     rt.url_queue.insert(0, cat_full)
-                    rt.queued_canonicals.add(cat_full)
-                    rt.queued_page_types[cat_full] = "listing"
+                    rt.queued_canonicals.add(cat_key)
+                    rt.queued_page_types[cat_key] = "listing"
                     self._record_page_log(
                         rt,
                         url=cat_full,
-                        canonical=cat_full,
+                        canonical=cat_key,
                         page_type="listing",
                         status="queued",
                         relevance_reason="Matched category/collection page to explore.",
@@ -705,12 +741,14 @@ class ResearchOrchestrator:
                 and (evaluation.page_kind != "home" or len(detail_urls_to_queue) >= 3)
             ):
                 title_by_url = {
-                    canonicalize_url(l.href, base_url=page.url): f"{l.text} {l.href}"
+                    dedupe_url_key(l.href, base_url=page.url): f"{l.text} {l.href}"
                     for l in page.candidate_links
                     if l.href
                 }
                 rt.page1_relevant_titles = [
-                    title_by_url[u] for u in detail_urls_to_queue if u in title_by_url
+                    title_by_url[dedupe_url_key(u)]
+                    for u in detail_urls_to_queue
+                    if dedupe_url_key(u) in title_by_url
                 ]
                 if rt.blueprint is not None and rt.page1_relevant_titles:
                     self._calibrate_listing_strategy(rt)
@@ -718,23 +756,24 @@ class ResearchOrchestrator:
             for full_url in detail_urls_to_queue:
                 if not same_domain(full_url, state.domain):
                     continue
+                full_key = dedupe_url_key(full_url)
                 if (
-                    full_url not in rt.visited_canonicals
-                    and full_url not in rt.queued_canonicals
+                    full_key not in rt.visited_canonicals
+                    and full_key not in rt.queued_canonicals
                 ):
                     rt.url_queue.append(full_url)
-                    rt.queued_canonicals.add(full_url)
-                    rt.queued_page_types[full_url] = "detail"
+                    rt.queued_canonicals.add(full_key)
+                    rt.queued_page_types[full_key] = "detail"
                     # Every URL explicitly approved by Gemini on a listing page (or on a trusted
                     # category page) is already semantically verified — never reject it on its
                     # detail page solely for missing a literal search keyword!
                     if not used_blueprint_eval or is_on_trusted_cat:
-                        rt.semantically_approved.add(full_url)
+                        rt.semantically_approved.add(full_key)
                     state.stats.relevant_found += 1
                     self._record_page_log(
                         rt,
                         url=full_url,
-                        canonical=full_url,
+                        canonical=full_key,
                         page_type="detail",
                         status="queued",
                     )
@@ -742,14 +781,15 @@ class ResearchOrchestrator:
             # Queue ambiguous/synonym borderline candidates for batched strict AI verification
             for cand in evaluation.borderline_links:
                 b_full = canonicalize_url(cand.url, base_url=page.url)
+                b_key = dedupe_url_key(b_full)
                 if not same_domain(b_full, state.domain):
                     continue
                 if (
-                    b_full not in rt.visited_canonicals
-                    and b_full not in rt.queued_canonicals
-                    and b_full not in rt.borderline_seen_canonicals
+                    b_key not in rt.visited_canonicals
+                    and b_key not in rt.queued_canonicals
+                    and b_key not in rt.borderline_seen_canonicals
                 ):
-                    rt.borderline_seen_canonicals.add(b_full)
+                    rt.borderline_seen_canonicals.add(b_key)
                     rt.borderline_buffer.append(
                         BorderlineCandidate(
                             url=b_full,
@@ -767,8 +807,8 @@ class ResearchOrchestrator:
             next_pg_url = evaluation.pagination_url
             next_pg_handle = evaluation.pagination_handle
             if next_pg_url:
-                cand_pg = canonicalize_url(next_pg_url, base_url=page.url)
-                if cand_pg == canonical or cand_pg in rt.visited_canonicals:
+                cand_pg_key = dedupe_url_key(next_pg_url, base_url=page.url)
+                if cand_pg_key == canonical or cand_pg_key in rt.visited_canonicals:
                     next_pg_url = None
             if not next_pg_url and not next_pg_handle and page.pagination_controls:
                 next_pg_url, next_pg_handle = pick_next_pagination_control(
@@ -777,18 +817,19 @@ class ResearchOrchestrator:
 
             if next_pg_url:
                 next_page_url = canonicalize_url(next_pg_url, base_url=page.url)
+                next_page_key = dedupe_url_key(next_page_url)
                 if (
                     same_domain(next_page_url, state.domain)
-                    and next_page_url not in rt.visited_canonicals
-                    and next_page_url not in rt.queued_canonicals
+                    and next_page_key not in rt.visited_canonicals
+                    and next_page_key not in rt.queued_canonicals
                 ):
                     rt.url_queue.append(next_page_url)
-                    rt.queued_canonicals.add(next_page_url)
-                    rt.queued_page_types[next_page_url] = "listing"
+                    rt.queued_canonicals.add(next_page_key)
+                    rt.queued_page_types[next_page_key] = "listing"
                     self._record_page_log(
                         rt,
                         url=next_page_url,
-                        canonical=next_page_url,
+                        canonical=next_page_key,
                         page_type="listing",
                         status="queued",
                         relevance_reason="Next pagination result page.",
@@ -802,18 +843,19 @@ class ResearchOrchestrator:
                     max_extra=2,
                 ):
                     backup_url = canonicalize_url(backup_raw, base_url=page.url)
+                    backup_key = dedupe_url_key(backup_url)
                     if (
                         same_domain(backup_url, state.domain)
-                        and backup_url not in rt.visited_canonicals
-                        and backup_url not in rt.queued_canonicals
+                        and backup_key not in rt.visited_canonicals
+                        and backup_key not in rt.queued_canonicals
                     ):
                         rt.url_queue.append(backup_url)
-                        rt.queued_canonicals.add(backup_url)
-                        rt.queued_page_types[backup_url] = "listing"
+                        rt.queued_canonicals.add(backup_key)
+                        rt.queued_page_types[backup_key] = "listing"
                         self._record_page_log(
                             rt,
                             url=backup_url,
-                            canonical=backup_url,
+                            canonical=backup_key,
                             page_type="listing",
                             status="queued",
                             relevance_reason="Backup numbered pagination anchor.",
@@ -1096,37 +1138,38 @@ class ResearchOrchestrator:
                     "clear matches were still collected automatically."
                 )
 
-        approved_set = {canonicalize_url(u) for u in approved_urls}
+        approved_set = {dedupe_url_key(u) for u in approved_urls}
         queued_now = 0
         for cand in batch:
             c_url = canonicalize_url(cand.url)
-            if c_url in approved_set:
+            c_key = dedupe_url_key(c_url)
+            if c_key in approved_set:
                 if (
                     same_domain(c_url, state.domain)
-                    and c_url not in rt.visited_canonicals
-                    and c_url not in rt.queued_canonicals
+                    and c_key not in rt.visited_canonicals
+                    and c_key not in rt.queued_canonicals
                 ):
                     rt.url_queue.append(c_url)
-                    rt.queued_canonicals.add(c_url)
-                    rt.queued_page_types[c_url] = "detail"
-                    rt.semantically_approved.add(c_url)
+                    rt.queued_canonicals.add(c_key)
+                    rt.queued_page_types[c_key] = "detail"
+                    rt.semantically_approved.add(c_key)
                     state.stats.relevant_found += 1
                     queued_now += 1
                     self._record_page_log(
                         rt,
                         url=c_url,
-                        canonical=c_url,
+                        canonical=c_key,
                         page_type="detail",
                         status="queued",
                         relevance_reason="Approved by semantic borderline verifier.",
                     )
             else:
-                if c_url not in rt.visited_canonicals:
+                if c_key not in rt.visited_canonicals:
                     state.stats.pages_skipped += 1
                     self._record_page_log(
                         rt,
                         url=c_url,
-                        canonical=c_url,
+                        canonical=c_key,
                         page_type="irrelevant",
                         status="skipped",
                         relevance_reason=(
@@ -1184,17 +1227,17 @@ class ResearchOrchestrator:
 
         while rt.url_queue and len(pending_batch) < max_pop:
             peek_url = rt.url_queue[0]
-            canonical = canonicalize_url(peek_url)
-            if canonical in rt.visited_canonicals:
+            peek_key = dedupe_url_key(peek_url)
+            if peek_key in rt.visited_canonicals:
                 rt.url_queue.pop(0)
                 continue
-            is_listing_url = rt.queued_page_types.get(canonical) == "listing"
+            is_listing_url = rt.queued_page_types.get(peek_key) == "listing"
             if is_listing_url:
                 must_live_tab = (
-                    canonical in rt.force_live_tab_urls
+                    peek_key in rt.force_live_tab_urls
                     or _is_category_like_url(peek_url)
                     or any(
-                        canonical.startswith(pref)
+                        peek_key.startswith(pref)
                         for pref in rt.trusted_category_prefixes
                         if pref
                     )
@@ -1311,10 +1354,10 @@ class ResearchOrchestrator:
             schema=rt.state.schema_def,
             image_url=image_url,
         )
-        canonical_src = canonicalize_url(source_url)
+        canonical_src = dedupe_url_key(source_url)
 
         for idx, existing in enumerate(rt.state.records):
-            existing_canonicals = {canonicalize_url(u) for u in existing.source_urls}
+            existing_canonicals = {dedupe_url_key(u) for u in existing.source_urls}
             if (
                 existing.entity_key == candidate.entity_key
                 or canonical_src in existing_canonicals

@@ -250,6 +250,7 @@ class UpdateTaskConfigRequest(BaseModel):
 
 class StepResearchRequest(BaseModel):
     page: PageSnapshot | None = None
+    requested_url: str | None = None
     page_error: str | None = None
     failed_url: str | None = None
 

@@ -299,7 +299,7 @@ async function runResearchLoop(
             if (batchRes?.ok && batchRes.results) {
               for (const item of batchRes.results) {
                 if (item.ok && item.snapshot) {
-                  batchItems.push({ page: item.snapshot });
+                  batchItems.push({ page: item.snapshot, requested_url: item.url });
                 } else if (item.needsTabFallback) {
                   if (listingSet.has(item.url)) {
                     spaListingDomains.add(getHost(item.url));
@@ -309,6 +309,7 @@ async function runResearchLoop(
                   batchItems.push({
                     page_error: item.error || "Fast batch fetch failed.",
                     failed_url: item.url,
+                    requested_url: item.url,
                   });
                 }
               }
@@ -332,16 +333,17 @@ async function runResearchLoop(
               await loadPromise;
               await sleep(500);
               const snap = await captureListingSnapshotWithAjaxWait(tabId);
-              batchItems.push({ page: snap });
+              batchItems.push({ page: snap, requested_url: url });
             } else {
               const snap = await captureUrlInBackgroundTab(url);
-              batchItems.push({ page: snap });
+              batchItems.push({ page: snap, requested_url: url });
             }
           } catch (tabErr) {
             batchItems.push({
               page_error:
                 tabErr instanceof Error ? tabErr.message : "Tab fallback error.",
               failed_url: url,
+              requested_url: url,
             });
           }
         }
@@ -370,6 +372,7 @@ async function runResearchLoop(
       }
 
       let failedUrl: string | undefined;
+      let requestedUrl: string | undefined;
       let pageError: string | undefined;
       let fastSnapshot: PageSnapshot | undefined;
       let expectAjaxListingAfterNav = false;
@@ -378,6 +381,7 @@ async function runResearchLoop(
       try {
         if (currentAction.action_type === "navigate" && currentAction.target_url) {
           failedUrl = currentAction.target_url;
+          requestedUrl = currentAction.target_url;
           const isListingTarget = (currentAction.listing_urls || []).includes(
             currentAction.target_url
           );
@@ -460,6 +464,7 @@ async function runResearchLoop(
 
           if (execRes.targetUrl) {
             failedUrl = execRes.targetUrl;
+            requestedUrl = execRes.targetUrl;
             paginateBeforeFingerprint = null;
             const navPromise = waitForTabNavigationOrSettle(tabId, beforeTab?.url, 15000);
             await chrome.tabs.update(tabId, { url: execRes.targetUrl });
@@ -485,9 +490,13 @@ async function runResearchLoop(
         stepRes = await api.submitStep(taskId, {
           page_error: pageError,
           failed_url: failedUrl,
+          requested_url: requestedUrl,
         });
       } else if (fastSnapshot) {
-        stepRes = await api.submitStep(taskId, { page: fastSnapshot });
+        stepRes = await api.submitStep(taskId, {
+          page: fastSnapshot,
+          requested_url: requestedUrl,
+        });
       } else {
         try {
           const snapshot = paginateBeforeFingerprint
@@ -495,12 +504,16 @@ async function runResearchLoop(
             : expectAjaxListingAfterNav
             ? await captureListingSnapshotWithAjaxWait(tabId)
             : await captureTabSnapshot(tabId);
-          stepRes = await api.submitStep(taskId, { page: snapshot });
+          stepRes = await api.submitStep(taskId, {
+            page: snapshot,
+            requested_url: requestedUrl,
+          });
         } catch (capErr) {
           const tab = await chrome.tabs.get(tabId);
           stepRes = await api.submitStep(taskId, {
             page_error: capErr instanceof Error ? capErr.message : "Page capture error.",
             failed_url: tab.url,
+            requested_url: requestedUrl,
           });
         }
       }

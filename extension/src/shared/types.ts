@@ -154,6 +154,7 @@ export interface TaskStats {
 
 export interface StepBatchItem {
   page?: PageSnapshot;
+  requested_url?: string;
   page_error?: string;
   failed_url?: string;
 }

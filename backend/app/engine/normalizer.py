@@ -37,7 +37,7 @@ _EMPTY_SENTINELS = {
 
 
 def canonicalize_url(url: str, base_url: str | None = None) -> str:
-    """Normalize URLs for deduplication by removing fragments and tracking params."""
+    """Normalize navigable URLs by removing fragments and tracking params while preserving origin."""
     resolved = urljoin(base_url, url.strip()) if base_url else url.strip()
     parsed = urlparse(resolved)
     scheme = (parsed.scheme or "https").lower()
@@ -54,6 +54,29 @@ def canonicalize_url(url: str, base_url: str | None = None) -> str:
     filtered_query.sort()
     query = urlencode(filtered_query)
     return urlunparse((scheme, netloc, path, "", query, ""))
+
+
+_INDEX_SUFFIX_RE = re.compile(r"/index(?:\.(?:html?|php|aspx?))?$", re.IGNORECASE)
+
+
+def dedupe_url_key(url: str, base_url: str | None = None) -> str:
+    """Build a strict deduplication key ignoring http/https, leading www., and /index suffixes.
+
+    Unlike canonicalize_url() (which keeps exact origin for same-origin browser fetch()),
+    dedupe_url_key() collapses cosmetic URL variants so pages are never visited or
+    extracted twice and redirect lookups always hit.
+    """
+    canon = canonicalize_url(url, base_url=base_url)
+    parsed = urlparse(canon)
+    scheme = "https" if parsed.scheme in ("http", "https") else parsed.scheme
+    netloc = parsed.netloc.lower()
+    if netloc.startswith("www."):
+        netloc = netloc[4:]
+    path = parsed.path or "/"
+    if path != "/":
+        stripped = _INDEX_SUFFIX_RE.sub("", path)
+        path = stripped or "/"
+    return urlunparse((scheme, netloc, path, "", parsed.query, ""))
 
 
 def extract_domain(url: str) -> str:

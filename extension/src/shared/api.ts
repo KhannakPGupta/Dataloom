@@ -173,7 +173,12 @@ export const api = {
 
   submitStep: (
     taskId: string,
-    payload: { page?: PageSnapshot; page_error?: string; failed_url?: string }
+    payload: {
+      page?: PageSnapshot;
+      requested_url?: string;
+      page_error?: string;
+      failed_url?: string;
+    }
   ) =>
     apiFetch<StepResearchResponse>(`/api/v1/research/${taskId}/step`, {
       method: "POST",
