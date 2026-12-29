@@ -211,6 +211,9 @@ class _TaskRuntime:
     listing_images: dict[str, str] = field(default_factory=dict)
     search_submitted: bool = False
     scroll_attempts: int = 0
+    consecutive_empty_scrolls: int = 0
+    awaiting_scroll_result: bool = False
+    active_infinite_scroll: bool = False
     pending_paginate_handle: str | None = None
     paginate_clicks: int = 0
     last_touched: datetime = field(default_factory=_utcnow)
@@ -762,6 +765,7 @@ class ResearchOrchestrator:
                 else:
                     detail_urls_to_queue.append(full_url)
 
+            newly_queued_on_page = 0
             for raw_cat in cat_urls_to_queue:
                 cat_full = canonicalize_url(raw_cat, base_url=page.url)
                 cat_key = dedupe_url_key(cat_full)
@@ -778,6 +782,7 @@ class ResearchOrchestrator:
                     rt.url_queue.insert(0, cat_full)
                     rt.queued_canonicals.add(cat_key)
                     rt.queued_page_types[cat_key] = "listing"
+                    newly_queued_on_page += 1
                     self._record_page_log(
                         rt,
                         url=cat_full,
@@ -822,6 +827,7 @@ class ResearchOrchestrator:
                     rt.url_queue.append(full_url)
                     rt.queued_canonicals.add(full_key)
                     rt.queued_page_types[full_key] = "detail"
+                    newly_queued_on_page += 1
                     # Every URL explicitly approved by Gemini on a listing page (or on a trusted
                     # category page) is already semantically verified — never reject it on its
                     # detail page solely for missing a literal search keyword!
@@ -848,6 +854,7 @@ class ResearchOrchestrator:
                     and b_key not in rt.borderline_seen_canonicals
                 ):
                     rt.borderline_seen_canonicals.add(b_key)
+                    newly_queued_on_page += 1
                     rt.borderline_buffer.append(
                         BorderlineCandidate(
                             url=b_full,
@@ -932,8 +939,25 @@ class ResearchOrchestrator:
                     reason="Clicking Load More / Next button to reveal additional listings.",
                 )
 
-            if page.has_infinite_scroll and not rt.url_queue and rt.scroll_attempts < 5:
+            if rt.awaiting_scroll_result:
+                rt.awaiting_scroll_result = False
+                if newly_queued_on_page == 0:
+                    rt.consecutive_empty_scrolls += 1
+                else:
+                    rt.consecutive_empty_scrolls = 0
+
+            rt.active_infinite_scroll = bool(
+                page.has_infinite_scroll
+                and not next_pg_url
+                and not next_pg_handle
+                and not page.pagination_controls
+                and rt.scroll_attempts < 40
+                and rt.consecutive_empty_scrolls < 2
+            )
+
+            if rt.active_infinite_scroll and not rt.url_queue:
                 rt.scroll_attempts += 1
+                rt.awaiting_scroll_result = True
                 state.stats.queued_pages = len(rt.url_queue)
                 return NextAction(
                     action_type="scroll",
@@ -1354,6 +1378,18 @@ class ResearchOrchestrator:
                 action_type="paginate",
                 target_handle=handle_to_click,
                 reason="Clicking Load More / Next button to fetch additional results.",
+            )
+
+        if (
+            rt.active_infinite_scroll
+            and rt.scroll_attempts < 40
+            and rt.consecutive_empty_scrolls < 2
+        ):
+            rt.scroll_attempts += 1
+            rt.awaiting_scroll_result = True
+            return NextAction(
+                action_type="scroll",
+                reason="Scrolling infinite-scroll listing to reveal additional items.",
             )
 
         # Before finishing, flush any remaining buffered borderline titles through the

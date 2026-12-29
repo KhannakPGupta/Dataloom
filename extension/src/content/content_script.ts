@@ -660,8 +660,23 @@ function buildSnapshotFromDocument(
       return;
     }
 
-    // Never let left-hand filter sidebars or footer links crowd out real product cards!
+    // Never let left-hand filter sidebars, footers, or sort/compare/wishlist toolbars
+    // crowd out real product cards!
     if (section === "sidebar" || section === "footer") {
+      return;
+    }
+    if (
+      el.closest(
+        '.toolbar, .toolbar-products, .sorter, .limiter, .modes, [class*="compare" i], [class*="wishlist" i], [class*="share" i], [class*="social" i]'
+      )
+    ) {
+      return;
+    }
+    if (
+      /^(add to cart|add to bag|add to compare|add to wishlist|add to favorites?|compare|wishlist|write a review|be the first to review|skip to (?:main )?content|sort by|grid|list|print|email|share|quick view|view all reviews?)$/i.test(
+        combinedLabel
+      )
+    ) {
       return;
     }
 
@@ -824,8 +839,17 @@ function buildSnapshotFromDocument(
     pageHint = "detail";
   }
 
+  const mainCardLinksCount = candidateLinks.filter((l) => l.section === "main").length;
+  const hasTallScrollableListing =
+    isLiveDoc &&
+    pageHint === "listing" &&
+    paginationControls.length === 0 &&
+    mainCardLinksCount >= 6 &&
+    (doc.documentElement?.scrollHeight || 0) > window.innerHeight * 1.35;
+
   const hasInfiniteScroll = Boolean(
-    doc.querySelector('[data-infinite-scroll], .infinite-scroll, [aria-busy="true"]')
+    doc.querySelector('[data-infinite-scroll], .infinite-scroll, [aria-busy="true"]') ||
+      hasTallScrollableListing
   );
 
   const primaryImageUrl = extractPrimaryImageUrl(doc, pageUrl);
@@ -1028,7 +1052,12 @@ function executeActionInPage(action: NextAction): {
   error?: string;
 } {
   if (action.action_type === "scroll") {
-    window.scrollBy({ top: Math.round(window.innerHeight * 0.85), behavior: "smooth" });
+    const targetY = Math.max(
+      document.documentElement?.scrollHeight || 0,
+      document.body?.scrollHeight || 0,
+      window.scrollY + Math.round(window.innerHeight * 1.2)
+    );
+    window.scrollTo({ top: targetY, behavior: "smooth" });
     return { ok: true };
   }
 

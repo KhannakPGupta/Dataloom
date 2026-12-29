@@ -112,10 +112,10 @@ async function captureTabSnapshot(tabId: number): Promise<PageSnapshot> {
 function listingFingerprint(snap: PageSnapshot): string {
   const mainHrefs = snap.candidate_links
     .filter((l) => l.section === "main" && l.href)
-    .slice(0, 12)
-    .map((l) => l.href)
-    .join("|");
-  return `${snap.url}::${mainHrefs}`;
+    .map((l) => l.href as string);
+  const head = mainHrefs.slice(0, 6).join("|");
+  const tail = mainHrefs.slice(-6).join("|");
+  return `${snap.url}::${mainHrefs.length}::${head}::${tail}`;
 }
 
 /**
@@ -436,7 +436,10 @@ async function runResearchLoop(
             currentAction.action_type === "search" ||
             currentAction.action_type === "paginate";
           const beforeTab = await chrome.tabs.get(tabId).catch(() => null);
-          if (currentAction.action_type === "paginate") {
+          if (
+            currentAction.action_type === "paginate" ||
+            currentAction.action_type === "scroll"
+          ) {
             const beforeSnap = await captureTabSnapshot(tabId).catch(() => null);
             if (beforeSnap) {
               paginateBeforeFingerprint = listingFingerprint(beforeSnap);
@@ -444,7 +447,7 @@ async function runResearchLoop(
           }
           const loadPromise =
             currentAction.action_type === "scroll"
-              ? sleep(700)
+              ? sleep(350)
               : currentAction.action_type === "paginate"
               ? sleep(250)
               : waitForTabNavigationOrSettle(tabId, beforeTab?.url, 10000);
@@ -500,7 +503,11 @@ async function runResearchLoop(
       } else {
         try {
           const snapshot = paginateBeforeFingerprint
-            ? await capturePaginatedSnapshotWithChangeWait(tabId, paginateBeforeFingerprint)
+            ? await capturePaginatedSnapshotWithChangeWait(
+                tabId,
+                paginateBeforeFingerprint,
+                currentAction.action_type === "scroll" ? 2800 : 6000
+              )
             : expectAjaxListingAfterNav
             ? await captureListingSnapshotWithAjaxWait(tabId)
             : await captureTabSnapshot(tabId);
