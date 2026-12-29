@@ -404,7 +404,7 @@ class GeminiLLMClient(LLMClient):
                 "title": snapshot.title,
                 "page_hint": snapshot.page_hint,
                 "navigation_links": [n.model_dump() for n in snapshot.navigation_links[:30]],
-                "candidate_links": [c.model_dump() for c in snapshot.candidate_links[:120]],
+                "candidate_links": [c.model_dump() for c in snapshot.candidate_links[:200]],
                 "pagination_controls": [p.model_dump() for p in snapshot.pagination_controls[:20]],
                 "main_text_preview": snapshot.main_text[:4500],
             },

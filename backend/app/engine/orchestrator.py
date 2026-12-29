@@ -14,6 +14,7 @@ from app.engine.blueprint import (
     evaluate_listing_with_blueprint,
     extract_record_with_blueprint,
     learn_detail_url_substrings,
+    pick_backup_pagination_urls,
     pick_next_pagination_control,
     refine_blueprint_from_sample,
 )
@@ -150,6 +151,8 @@ class _TaskRuntime:
     semantically_approved: set[str] = field(default_factory=set)
     url_queue: list[str] = field(default_factory=list)
     queued_page_types: dict[str, str] = field(default_factory=dict)
+    listing_retries: dict[str, int] = field(default_factory=dict)
+    force_live_tab_urls: set[str] = field(default_factory=set)
     visited_canonicals: set[str] = field(default_factory=set)
     queued_canonicals: set[str] = field(default_factory=set)
     listing_previews: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -446,11 +449,25 @@ class ResearchOrchestrator:
             err_url = failed_url or state.current_url or state.start_url
             canonical = canonicalize_url(err_url)
             rt.queued_canonicals.discard(canonical)
+            expected_err_kind = rt.queued_page_types.get(canonical, "unknown")
+
+            # Auto-retry failed listing/pagination pages up to 2 times (forcing live-tab on retry)
+            # so a single transient glitch on Page 11 NEVER snaps the pagination chain for Pages 12-66!
+            if expected_err_kind == "listing" and rt.listing_retries.get(canonical, 0) < 2:
+                rt.listing_retries[canonical] = rt.listing_retries.get(canonical, 0) + 1
+                rt.force_live_tab_urls.add(canonical)
+                rt.visited_canonicals.discard(canonical)
+                if err_url not in rt.url_queue:
+                    rt.url_queue.append(err_url)
+                    rt.queued_canonicals.add(canonical)
+                state.stats.queued_pages = len(rt.url_queue)
+                return None
+
             self._record_page_log(
                 rt,
                 url=err_url,
                 canonical=canonical,
-                page_type="unknown",
+                page_type=expected_err_kind,
                 status="failed",
                 error_message=page_error,
             )
@@ -511,9 +528,15 @@ class ResearchOrchestrator:
         state.stats.pages_visited += 1
 
         expected_kind = rt.queued_page_types.get(canonical)
-        is_search_like = any(
+        # Only treat URL as search/listing by pattern when it wasn't explicitly queued as a detail
+        # product page (avoids misclassifying PHP/WordPress product URLs like product.php?p=12345!).
+        is_explicit_search_path = any(
             tok in canonical.lower()
-            for tok in ("/search", "/catalogsearch", "?q=", "&q=", "?page=", "&page=", "?p=", "&p=")
+            for tok in ("/search", "/catalogsearch", "?q=", "&q=")
+        )
+        is_search_like = is_explicit_search_path or (
+            expected_kind != "detail"
+            and any(tok in canonical.lower() for tok in ("?page=", "&page=", "?p=", "&p="))
         )
 
         # FAST PATH 1: If we explicitly queued this URL as a detail item from a listing page
@@ -759,6 +782,31 @@ class ResearchOrchestrator:
                         status="queued",
                         relevance_reason="Next pagination result page.",
                     )
+                # Queue up to 2 upcoming numbered backup page links (e.g. Page 3, Page 4) so
+                # even a permanent error on one intermediate page cannot snap the whole chain!
+                for backup_raw in pick_backup_pagination_urls(
+                    page,
+                    rt.visited_canonicals | rt.queued_canonicals,
+                    primary_url=next_pg_url,
+                    max_extra=2,
+                ):
+                    backup_url = canonicalize_url(backup_raw, base_url=page.url)
+                    if (
+                        same_domain(backup_url, state.domain)
+                        and backup_url not in rt.visited_canonicals
+                        and backup_url not in rt.queued_canonicals
+                    ):
+                        rt.url_queue.append(backup_url)
+                        rt.queued_canonicals.add(backup_url)
+                        rt.queued_page_types[backup_url] = "listing"
+                        self._record_page_log(
+                            rt,
+                            url=backup_url,
+                            canonical=backup_url,
+                            page_type="listing",
+                            status="queued",
+                            relevance_reason="Backup numbered pagination anchor.",
+                        )
             elif next_pg_handle and rt.paginate_clicks < 500:
                 rt.pending_paginate_handle = next_pg_handle
 
@@ -1091,23 +1139,29 @@ class ResearchOrchestrator:
                 continue
             is_listing_url = rt.queued_page_types.get(canonical) == "listing"
             if is_listing_url:
-                is_category_dest = _is_category_like_url(peek_url) or any(
-                    canonical.startswith(pref) for pref in rt.trusted_category_prefixes if pref
+                must_live_tab = (
+                    canonical in rt.force_live_tab_urls
+                    or _is_category_like_url(peek_url)
+                    or any(
+                        canonical.startswith(pref)
+                        for pref in rt.trusted_category_prefixes
+                        if pref
+                    )
                 )
-                if max_pop == 1 or (is_category_dest and not pending_batch):
+                if max_pop == 1 or (must_live_tab and not pending_batch):
                     rt.url_queue.pop(0)
                     state.stats.queued_pages = len(rt.url_queue)
                     return NextAction(
                         action_type="navigate",
                         target_url=peek_url,
                         listing_urls=[peek_url],
-                        prefer_live_tab=is_category_dest,
+                        prefer_live_tab=must_live_tab,
                         reason=(
                             f"Loading category/results page "
                             f"({len(rt.url_queue)} queued)."
                         ),
                     )
-                if is_category_dest and pending_batch:
+                if must_live_tab and pending_batch:
                     break
                 if batch_listing_urls:
                     # Keep at most 1 listing page per batch so pagination stays ordered

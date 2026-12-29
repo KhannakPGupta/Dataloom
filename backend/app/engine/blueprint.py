@@ -374,6 +374,41 @@ def pick_next_pagination_control(
     return pagination_url, pagination_handle
 
 
+def pick_backup_pagination_urls(
+    snapshot: PageSnapshot,
+    visited_canonicals: set[str] | None = None,
+    *,
+    primary_url: str | None = None,
+    max_extra: int = 2,
+) -> list[str]:
+    """Return up to `max_extra` upcoming unvisited numbered pagination URLs as resilience anchors
+    so a single broken page halfway through a 50-page crawl never snaps the pagination chain.
+    """
+    visited = set(visited_canonicals or set())
+    current_canonical = canonicalize_url(snapshot.url)
+    visited.add(current_canonical)
+    if primary_url:
+        visited.add(canonicalize_url(primary_url, base_url=snapshot.url))
+
+    extras: list[str] = []
+    for pg in snapshot.pagination_controls:
+        if len(extras) >= max_extra:
+            break
+        if not pg.href:
+            continue
+        label = f"{pg.text} {pg.aria_label or ''}".strip().lower()
+        if any(bad in label for bad in ("prev", "previous", "‹", "«", "first", "last")):
+            continue
+        # Only queue explicit numbered page links (e.g. '2', '3', 'Page 3') as backup anchors
+        if not re.search(r"\b\d+\b", label):
+            continue
+        cand = canonicalize_url(pg.href, base_url=snapshot.url)
+        if cand not in visited:
+            visited.add(cand)
+            extras.append(pg.href)
+    return extras
+
+
 def _parse_page_kv_and_sections(
     snapshot: PageSnapshot, primary_body: str
 ) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
