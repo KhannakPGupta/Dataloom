@@ -1,0 +1,127 @@
+<svg width="960" height="330" viewBox="0 0 960 330" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="dBg" x1="0" y1="0" x2="960" y2="330" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A1412" />
+      <stop offset="55%" stop-color="#221915" />
+      <stop offset="100%" stop-color="#2A1D17" />
+    </linearGradient>
+    <radialGradient id="dGlow" cx="72%" cy="48%" r="48%">
+      <stop offset="0%" stop-color="#C9643B" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#C9643B" stop-opacity="0" />
+    </radialGradient>
+    <pattern id="dWeave" width="18" height="18" patternUnits="userSpaceOnUse">
+      <path d="M 18 0 L 0 0 0 18" fill="none" stroke="#FBF7F2" stroke-opacity="0.038" stroke-width="1"/>
+    </pattern>
+    <linearGradient id="dTerra" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#C8633B" />
+      <stop offset="100%" stop-color="#963F20" />
+    </linearGradient>
+  </defs>
+
+  <rect width="960" height="330" rx="20" fill="url(#dBg)" />
+  <rect width="960" height="330" rx="20" fill="url(#dWeave)" />
+  <rect width="960" height="330" rx="20" fill="url(#dGlow)" />
+  <rect x="0.75" y="0.75" width="958.5" height="328.5" rx="19.25" stroke="#D99B7E" stroke-opacity="0.24" stroke-width="1.5" />
+
+  <!-- Left Column: Over-Under Weave Logo + Editorial Title -->
+  <g transform="translate(46, 46)">
+    <rect width="54" height="54" rx="14" fill="url(#dTerra)" />
+    <g stroke="#FBF7F2" stroke-width="3.6" stroke-linecap="round">
+      <line x1="15" y1="16" x2="39" y2="16" />
+      <line x1="15" y1="27" x2="39" y2="27" stroke-opacity="0.75" />
+      <line x1="15" y1="38" x2="39" y2="38" />
+      <line x1="20" y1="11" x2="20" y2="43" />
+      <line x1="34" y1="11" x2="34" y2="43" />
+    </g>
+    <rect x="18" y="25" width="4" height="4" fill="#B2512D" />
+    <rect x="32" y="14" width="4" height="4" fill="#B85631" />
+    <rect x="32" y="36" width="4" height="4" fill="#9E4323" />
+
+    <text x="68" y="34" fill="#FBF7F2" font-family="Georgia, 'Times New Roman', serif" font-size="34" font-weight="500" letter-spacing="-0.5">Dataloom</text>
+    <text x="69" y="52" fill="#C9A896" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" letter-spacing="1.2">AUTONOMOUS AI WEB RESEARCH AGENT</text>
+
+    <text x="0" y="106" fill="#FBF7F2" font-family="Georgia, 'Times New Roman', serif" font-size="25">Gather scattered pages</text>
+    <text x="0" y="138" fill="#E6A082" font-family="Georgia, 'Times New Roman', serif" font-size="25">into one quiet Excel sheet.</text>
+
+    <text x="0" y="172" fill="#BFA89B" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5">Prompt in plain English inside Chrome's Side Panel. Dataloom explores</text>
+    <text x="0" y="191" fill="#BFA89B" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5">listings, specs &amp; thumbnails — exports clean .xlsx, then forgets everything.</text>
+
+    <g transform="translate(0, 214)">
+      <rect width="104" height="28" rx="14" fill="#FFFFFF" fill-opacity="0.07" stroke="#D99B7E" stroke-opacity="0.3" />
+      <text x="52" y="18.5" text-anchor="middle" fill="#F5E6DC" font-family="ui-monospace, Consolas, monospace" font-size="12">106 KB Zip</text>
+
+      <rect x="112" width="136" height="28" rx="14" fill="#FFFFFF" fill-opacity="0.07" stroke="#D99B7E" stroke-opacity="0.3" />
+      <text x="180" y="18.5" text-anchor="middle" fill="#F5E6DC" font-family="ui-monospace, Consolas, monospace" font-size="12">~4 AI / 1k Rows</text>
+
+      <rect x="256" width="114" height="28" rx="14" fill="#2E7D54" fill-opacity="0.24" stroke="#4B9970" stroke-opacity="0.52" />
+      <text x="313" y="18.5" text-anchor="middle" fill="#9EE6BE" font-family="ui-monospace, Consolas, monospace" font-size="12">Zero Storage</text>
+    </g>
+  </g>
+
+  <!-- Right Column: Browser + Terracotta Silk Side Panel Illustration -->
+  <g transform="translate(525, 34)">
+    <rect width="390" height="262" rx="14" fill="#120F0E" stroke="#D99B7E" stroke-opacity="0.26" stroke-width="1.2" />
+    <rect width="390" height="30" rx="14" fill="#211A17" />
+    <rect y="18" width="390" height="12" fill="#211A17" />
+    <circle cx="16" cy="15" r="4" fill="#B85432" />
+    <circle cx="30" cy="15" r="4" fill="#C99454" />
+    <circle cx="44" cy="15" r="4" fill="#4B9970" />
+    <rect x="64" y="8" width="162" height="14" rx="7" fill="#120F0E" />
+    <text x="74" y="18.5" fill="#9A8275" font-family="ui-monospace, Consolas, monospace" font-size="9.5">any-website.com/catalog</text>
+
+    <!-- Webpage Product Cards -->
+    <g transform="translate(12, 42)">
+      <rect width="192" height="26" rx="6" fill="#231C19" />
+      <rect x="8" y="9" width="84" height="8" rx="4" fill="#5A473D" />
+
+      <rect y="36" width="90" height="80" rx="8" fill="#1D1714" stroke="#3D2E27" />
+      <rect x="10" y="44" width="70" height="36" rx="5" fill="#2E231E" />
+      <path d="M 22 66 Q 45 50 68 62" stroke="#C97954" stroke-width="3" fill="none" stroke-linecap="round" />
+      <rect x="10" y="87" width="60" height="6" rx="3" fill="#8C7365" />
+      <rect x="10" y="98" width="34" height="6" rx="3" fill="#C97954" />
+
+      <rect x="102" y="36" width="90" height="80" rx="8" fill="#1D1714" stroke="#3D2E27" />
+      <rect x="112" y="44" width="70" height="36" rx="5" fill="#2E231E" />
+      <path d="M 124 62 Q 147 52 170 66" stroke="#C97954" stroke-width="3" fill="none" stroke-linecap="round" />
+      <rect x="112" y="87" width="56" height="6" rx="3" fill="#8C7365" />
+      <rect x="112" y="98" width="38" height="6" rx="3" fill="#C97954" />
+
+      <rect y="126" width="90" height="80" rx="8" fill="#1D1714" stroke="#3D2E27" />
+      <rect x="10" y="134" width="70" height="36" rx="5" fill="#2E231E" />
+      <rect x="10" y="177" width="64" height="6" rx="3" fill="#8C7365" />
+      <rect x="10" y="188" width="30" height="6" rx="3" fill="#C97954" />
+
+      <rect x="102" y="126" width="90" height="80" rx="8" fill="#1D1714" stroke="#3D2E27" />
+      <rect x="112" y="134" width="70" height="36" rx="5" fill="#2E231E" />
+      <rect x="112" y="177" width="50" height="6" rx="3" fill="#8C7365" />
+      <rect x="112" y="188" width="36" height="6" rx="3" fill="#4B9970" />
+    </g>
+
+    <!-- Terracotta Silk Side Panel -->
+    <g transform="translate(216, 36)">
+      <rect width="166" height="218" rx="10" fill="#FBF7F2" />
+      <text x="12" y="21" fill="#261C17" font-family="Georgia, 'Times New Roman', serif" font-size="13" font-weight="600">Dataloom</text>
+      <circle cx="152" cy="17" r="3.5" fill="#2E7D54" />
+      <line x1="0" y1="30" x2="166" y2="30" stroke="#A64B2A" stroke-opacity="0.16" />
+
+      <rect x="10" y="38" width="146" height="104" rx="11" fill="#FFFFFF" stroke="#E5D4C3" />
+      <circle cx="21" cy="51" r="2.8" fill="#2E7D54" />
+      <text x="28" y="54" fill="#1E5638" font-family="-apple-system, 'Segoe UI', sans-serif" font-size="9.5" font-weight="600">Weave complete</text>
+      <text x="146" y="54" text-anchor="end" fill="#7A6052" font-family="ui-monospace, Consolas, monospace" font-size="8.5">1:42</text>
+
+      <text x="20" y="88" fill="#261C17" font-family="Georgia, 'Times New Roman', serif" font-size="30">176</text>
+      <text x="20" y="102" fill="#7A6052" font-family="-apple-system, 'Segoe UI', sans-serif" font-size="9">records ready for Excel</text>
+
+      <line x1="20" y1="114" x2="146" y2="114" stroke="#2E7D54" stroke-width="2.2" stroke-linecap="round" />
+      <line x1="20" y1="121" x2="142" y2="121" stroke="#4B9970" stroke-width="2.2" stroke-linecap="round" />
+      <line x1="20" y1="128" x2="146" y2="128" stroke="#2E7D54" stroke-width="2" stroke-linecap="round" />
+
+      <rect x="10" y="150" width="146" height="24" rx="7" fill="#F4E8DC" stroke="#E5D4C3" />
+      <text x="18" y="165" fill="#261C17" font-family="-apple-system, 'Segoe UI', sans-serif" font-size="9">Hydraulic_Hoses</text>
+      <text x="148" y="165" text-anchor="end" fill="#A64B2A" font-family="-apple-system, 'Segoe UI', sans-serif" font-size="9" font-weight="700">.xlsx</text>
+
+      <rect x="10" y="180" width="146" height="28" rx="9" fill="url(#dTerra)" />
+      <text x="83" y="197.5" text-anchor="middle" fill="#FBF7F2" font-family="-apple-system, 'Segoe UI', sans-serif" font-size="9.5" font-weight="600">Download Excel (176 rows)</text>
+    </g>
+  </g>
+</svg>

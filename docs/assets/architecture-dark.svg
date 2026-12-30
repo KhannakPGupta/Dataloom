@@ -1,0 +1,42 @@
+<svg width="920" height="230" viewBox="0 0 920 230" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- Phase 1: Learn Once -->
+  <rect x="0" y="10" width="286" height="210" rx="16" fill="#231915" stroke="#A64B2A" stroke-opacity="0.58" stroke-width="1.3" />
+  <rect x="16" y="24" width="132" height="22" rx="11" fill="#A64B2A" fill-opacity="0.28" />
+  <text x="82" y="39" text-anchor="middle" fill="#F2AE90" font-family="ui-monospace, Consolas, monospace" font-size="11" font-weight="600">PHASE 1 · LEARN</text>
+  <text x="16" y="70" fill="#FBF7F2" font-family="Georgia, 'Times New Roman', serif" font-size="17">~3–4 Gemini Calls Once</text>
+  <text x="16" y="96" fill="#C9B3A6" font-family="-apple-system, 'Segoe UI', sans-serif" font-size="12">• Infers dynamic Excel columns &amp; plan</text>
+  <text x="16" y="118" fill="#C9B3A6" font-family="-apple-system, 'Segoe UI', sans-serif" font-size="12">• Evaluates Listing Page 1 &amp; Detail #1</text>
+  <text x="16" y="140" fill="#C9B3A6" font-family="-apple-system, 'Segoe UI', sans-serif" font-size="12">• Synthesizes reusable site blueprint</text>
+  <text x="16" y="162" fill="#C9B3A6" font-family="-apple-system, 'Segoe UI', sans-serif" font-size="12">• Self-heals missing column rules</text>
+  <text x="16" y="184" fill="#C9B3A6" font-family="-apple-system, 'Segoe UI', sans-serif" font-size="12">• Calibrates umbrella queries (e.g. ATV)</text>
+
+  <!-- Arrow 1->2 -->
+  <path d="M 292 115 L 312 115" stroke="#C97954" stroke-width="2.2" stroke-linecap="round" />
+  <path d="M 306 109 L 313 115 L 306 121" stroke="#C97954" stroke-width="2.2" fill="none" stroke-linecap="round" />
+
+  <!-- Phase 2: Parallel Turbo -->
+  <rect x="318" y="10" width="286" height="210" rx="16" fill="#231915" stroke="#C97954" stroke-opacity="0.58" stroke-width="1.3" />
+  <rect x="334" y="24" width="152" height="22" rx="11" fill="#C97954" fill-opacity="0.24" />
+  <text x="410" y="39" text-anchor="middle" fill="#F5C7AE" font-family="ui-monospace, Consolas, monospace" font-size="11" font-weight="600">PHASE 2 · TURBO LOOP</text>
+  <text x="334" y="70" fill="#FBF7F2" font-family="Georgia, 'Times New Roman', serif" font-size="17">12-Page Parallel Batches</text>
+  <text x="334" y="96" fill="#C9B3A6" font-family="-apple-system, 'Segoe UI', sans-serif" font-size="12">• 8× adaptive concurrency (0 AI/row)</text>
+  <text x="334" y="118" fill="#C9B3A6" font-family="-apple-system, 'Segoe UI', sans-serif" font-size="12">• Auto SPA/AJAX live &amp; bg-tab fallback</text>
+  <text x="334" y="140" fill="#C9B3A6" font-family="-apple-system, 'Segoe UI', sans-serif" font-size="12">• 3-layer head-noun &amp; borderline filter</text>
+  <text x="334" y="162" fill="#C9B3A6" font-family="-apple-system, 'Segoe UI', sans-serif" font-size="12">• Redirects, subcategories &amp; HTML tables</text>
+  <text x="334" y="184" fill="#C9B3A6" font-family="-apple-system, 'Segoe UI', sans-serif" font-size="12">• Query/path/AJAX/40× infinite scroll</text>
+
+  <!-- Arrow 2->3 -->
+  <path d="M 610 115 L 630 115" stroke="#4B9970" stroke-width="2.2" stroke-linecap="round" />
+  <path d="M 624 109 L 631 115 L 624 121" stroke="#4B9970" stroke-width="2.2" fill="none" stroke-linecap="round" />
+
+  <!-- Phase 3: Export & Wipe -->
+  <rect x="636" y="10" width="284" height="210" rx="16" fill="#16211B" stroke="#4B9970" stroke-opacity="0.58" stroke-width="1.3" />
+  <rect x="652" y="24" width="150" height="22" rx="11" fill="#2E7D54" fill-opacity="0.3" />
+  <text x="727" y="39" text-anchor="middle" fill="#9EE6BE" font-family="ui-monospace, Consolas, monospace" font-size="11" font-weight="600">PHASE 3 · EXPORT</text>
+  <text x="652" y="70" fill="#FBF7F2" font-family="Georgia, 'Times New Roman', serif" font-size="17">Excel + Instant Wipe</text>
+  <text x="652" y="96" fill="#B5D3C2" font-family="-apple-system, 'Segoe UI', sans-serif" font-size="12">• Merges previews + full detail specs</text>
+  <text x="652" y="118" fill="#B5D3C2" font-family="-apple-system, 'Segoe UI', sans-serif" font-size="12">• Parallel Pillow 84×84 thumbnails</text>
+  <text x="652" y="140" fill="#B5D3C2" font-family="-apple-system, 'Segoe UI', sans-serif" font-size="12">• Strictly blank cells if unavailable</text>
+  <text x="652" y="162" fill="#B5D3C2" font-family="-apple-system, 'Segoe UI', sans-serif" font-size="12">• Exports .xlsx, .csv, or .json locally</text>
+  <text x="652" y="184" fill="#B5D3C2" font-family="-apple-system, 'Segoe UI', sans-serif" font-size="12">• Auto-Forget wipes RAM immediately</text>
+</svg>

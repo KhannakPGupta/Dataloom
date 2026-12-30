@@ -1,14 +1,12 @@
 <div align="center">
 
-<br />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.svg" />
+  <img alt="Dataloom — Autonomous AI Website Research & Excel Extraction in Chrome Side Panel" src="docs/assets/hero-light.svg" width="100%" />
+</picture>
 
-<img src="extension/public/icons/icon128.png" width="76" height="76" alt="Dataloom Over-Under Weave Logo" />
-
-# Dataloom
-
-### Gather Scattered Pages Into One Quiet Sheet.
-
-**Autonomous AI Website Research & Formatted Excel Extraction — Right Inside Your Chrome Side Panel.**
+<br /><br />
 
 <p>
   <a href="https://github.com/KhannakPGupta/Dataloom/releases/latest/download/dataloom-extension.zip">
@@ -25,14 +23,14 @@
 <p>
   <img src="https://img.shields.io/badge/Chrome%20Extension-Manifest%20V3-261C17?style=flat-square&logo=googlechrome&logoColor=white" alt="Chrome Manifest V3" />
   <img src="https://img.shields.io/badge/AI-Gemini%203.5%20Flash%20Lite-A64B2A?style=flat-square&logo=googlegemini&logoColor=white" alt="Gemini 3.5 Flash Lite" />
-  <img src="https://img.shields.io/badge/Backend-FastAPI%20%2B%20OpenPyXL%20%2B%20Pillow-C97954?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI + OpenPyXL + Pillow" />
-  <img src="https://img.shields.io/badge/Tests-37%2F37%20Passing-2E7D54?style=flat-square&logo=pytest&logoColor=white" alt="37/37 Automated Tests Passing" />
+  <img src="https://img.shields.io/badge/Engine-FastAPI%20%2B%20OpenPyXL%20%2B%20Pillow-C97954?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI + OpenPyXL + Pillow" />
+  <img src="https://img.shields.io/badge/Tests-37%2F37%20Passing-2E7D54?style=flat-square&logo=pytest&logoColor=white" alt="37/37 Tests Passing" />
   <img src="https://img.shields.io/badge/Privacy-Zero%20DB%20%C2%B7%20Auto--Forget-5C463A?style=flat-square" alt="Zero Storage" />
 </p>
 
-[Install in 30 Seconds](#-install--use-in-chrome-3-steps--30-seconds) ·
-[Core Capabilities](#-core-capabilities) ·
-[Visual Workflows](#-how-dataloom-works-visual-workflows) ·
+[See the Side Panel](#-see-the-side-panel-flow) ·
+[Install in 30s](#-install-in-chrome-3-steps--30-seconds) ·
+[Hybrid Architecture](#-how-the-hybrid-blueprint-engine-works) ·
 [Why Dataloom](#-why-dataloom-stands-out) ·
 [Any-Website Prompts](#-works-on-any-website-zero-hardcoding) ·
 [Self-Host Free ($0)](#-deploy-your-own-instance-for-0)
@@ -42,99 +40,85 @@
 ---
 
 > [!NOTE]
-> **Origin Story:** Inspired by watching my father spend hours manually browsing supplier catalogs and copying product specifications into spreadsheets for his business, Dataloom automates repetitive multi-page data entry down to a single plain-English prompt. Because it contains zero hardcoded industry rules, the exact same engine works seamlessly across industrial sourcing, recipes, research papers, events, real estate, software comparisons, and any public website.
+> **Why I Built This:** Inspired by watching my father spend hours manually browsing supplier catalogs and copying product specifications into Excel for his business, Dataloom turns multi-page web data entry into a single plain-English prompt. With zero hardcoded industry rules, the exact same engine works across industrial parts, recipes, research papers, events, real estate, software pricing, and any public website.
 
 ---
 
-## At a Glance
+## See the Side Panel Flow
 
-<div align="center">
+Every scan moves through four calm, human-controlled stages right beside the live website in Chrome's Side Panel:
 
-| Extension Size | AI Calls per 1,000 Rows | Batch Speed | Storage & Login | Automated Tests | Cost |
-| :---: | :---: | :---: | :---: | :---: | :---: |
-| **`106 KB`** | **`~4 Calls`** | **`12-Page` Batches (8×)** | **`Zero` (Auto-Forget)** | **`37 / 37`** | **`$0`** |
-
-</div>
+<p align="center">
+  <img src="docs/assets/sidepanel-flow.svg" alt="Dataloom 4-Stage Terracotta Silk Side Panel Flow: Describe Goal, Edit Columns, Live Weaving, Excel and Auto-Forget" width="100%" />
+</p>
 
 ---
 
-## Install & Use in Chrome (3 Steps · 30 Seconds)
+## Install in Chrome (3 Steps · 30 Seconds)
 
 Works on **Chrome, Edge, Brave, Arc, and Opera** (Windows, macOS, Linux — desktop/laptop). **No GitHub account, no Python, no Node.js, and no login required.**
 
-| Step | Action | What You Do |
-| :---: | :--- | :--- |
-| **1** | **Download & Unzip** | Click [**Download `dataloom-extension.zip` (106 KB)**](https://github.com/KhannakPGupta/Dataloom/releases/latest/download/dataloom-extension.zip) *(or grab it from [**Releases**](https://github.com/KhannakPGupta/Dataloom/releases/latest))*, then extract the zip into a folder you keep (e.g., `Documents\Dataloom`). You can delete the `.zip` file afterward. |
-| **2** | **Load in Chrome** | Open **`chrome://extensions`** → turn ON **Developer mode** *(top-right switch)* → click **Load unpacked** → select the unzipped folder containing `manifest.json`. |
-| **3** | **Research & Export** | Pin the terracotta **Dataloom** icon, visit **any website**, open the **Side Panel**, type what you want to collect, approve the generated columns, and click **Download Excel (`.xlsx`)**. |
-
-> [!TIP]
-> **Ready Out of the Box:** Dataloom connects automatically to the shared free-tier backend (`https://dataloom-backend.onrender.com`) — no API key setup needed. On the first click after the free server sleeps, allow ~15–25 seconds while it wakes up. If the shared free quota is ever busy, open the **Settings gear** in the Side Panel to optionally paste your own free Gemini key from [aistudio.google.com/apikey](https://aistudio.google.com/apikey).
-
-### Inside the Terracotta Silk Side Panel — From Prompt to Spreadsheet
-
-```mermaid
-flowchart LR
-    S1["1. Open Any Website"] --> S2["2. Type Plain-English Prompt"]
-    S2 --> S3["3. Review Plan & Edit Columns"]
-    S3 --> S4["4. Live 12-Page Parallel Weaving"]
-    S4 --> S5["5. Filter, Preview & Edit Rows"]
-    S5 --> S6["6. Download Excel (.xlsx + Images)"]
-    S6 --> S7["7. Instant Auto-Forget Wipe"]
-```
-
----
-
-## Core Capabilities
-
 <table>
   <tr>
-    <td width="50%" valign="top">
-      <h3>Hybrid "Learn Once, Extract 1,000s" Blueprint</h3>
-      <p>Instead of calling an LLM on every page, Gemini analyzes the first listing and sample detail page once (~3–4 calls total) to synthesize a deterministic <strong>SiteExtractionBlueprint</strong> (JSON-LD keys, spec tables, definition lists, colon-less regex rules, and URL patterns). Early sparse samples automatically trigger <strong>multi-sample blueprint self-healing</strong> so missing columns are learned on the fly and reused across 1,000s of pages at <strong>0 AI calls per row</strong>.</p>
+    <td width="33%" valign="top">
+      <strong>STEP 01 · Download &amp; Unzip</strong><br /><br />
+      Download <a href="https://github.com/KhannakPGupta/Dataloom/releases/latest/download/dataloom-extension.zip"><strong><code>dataloom-extension.zip</code></strong></a> (<code>106 KB</code>) and extract it into a folder you keep (e.g., <code>Documents\Dataloom</code>). You can safely delete the <code>.zip</code> afterward.
     </td>
-    <td width="50%" valign="top">
-      <h3>3-Layer Head-Noun Semantic Filtering</h3>
-      <p>Eliminates noisy accessories without dropping genuine items:</p>
-      <ul>
-        <li><strong>Head-Noun Exclusion Filter:</strong> Strips trailing <code>fits ...</code> clauses and preserves items whose modifiers mention other parts (e.g., <em>Hydraulic Hose - Deck Plate Cylinder</em>) while strictly rejecting accessories (<em>Hydraulic Hose Clamp</em>, <em>Tie-Rod Cylinder</em>, <em>Hydraulic Tube</em>).</li>
-        <li><strong>Learned Synonyms + Batched Borderline AI:</strong> Verifies ambiguous short-named items in compact 40-item AI batches.</li>
-        <li><strong>Self-Calibrating Semantic Mode:</strong> Automatically adapts when umbrella prompts (e.g., <em>"ATV parts"</em>) have titles that don't repeat query words.</li>
-      </ul>
+    <td width="33%" valign="top">
+      <strong>STEP 02 · Load Unpacked</strong><br /><br />
+      Open <code>chrome://extensions</code> → turn ON <strong>Developer mode</strong> <em>(top-right)</em> → click <strong>Load unpacked</strong> → select the unzipped folder containing <code>manifest.json</code>.
     </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <h3>Embedded Component Images in Excel</h3>
-      <p>Captures crisp product/item thumbnails from JSON-LD, OpenGraph metadata, listing cards, and primary page media. During <code>.xlsx</code> export, the backend fetches images in parallel with <strong>Pillow</strong> and embeds clean <code>84×84</code> thumbnails directly inside your spreadsheet rows (automatically switching to clickable image URLs above 400 rows so massive multi-thousand-row workbooks stay fast and lightweight).</p>
-    </td>
-    <td width="50%" valign="top">
-      <h3>Universal Website &amp; Pagination Engine</h3>
-      <p>Built to handle real-world sites of every architecture:</p>
-      <ul>
-        <li><strong>SSR + SPA Hybrid Fetching:</strong> Runs 12-page batches at 8× adaptive concurrency (auto-throttling on <code>429/503</code>), falling back automatically to isolated background/live Chrome tabs for React/AJAX sites.</li>
-        <li><strong>Every Pagination Style:</strong> Query params (<code>?p=</code>, <code>?page=</code>, <code>?page_no=</code>), WordPress paths (<code>/page/2/</code>, <code>/page-2</code>), JS/AJAX click buttons, 40× infinite scroll (auto-stops after 2 empty scrolls), backup numbered anchors, and auto-reset from Page N back to Page 1.</li>
-        <li><strong>Subcategories, Redirects &amp; Data Tables:</strong> Auto-upgrades nested subcategory URLs, preserves metadata across HTTP 301/302 redirects and <code>www.</code>/<code>/index</code> variants, and extracts multi-row HTML data tables directly without separate detail pages.</li>
-      </ul>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <h3>Terracotta Silk Side Panel Experience</h3>
-      <p>A calm, uncluttered Chrome Side Panel built around a tactile weaving aesthetic: animated 3-strand silk progress threads, honest live elapsed timer &amp; queue counter, real-time step activity indicator, collapsible technical details (speed, blueprint hits, AI calls, failed-page diagnostics), full-column searchable row preview with inline cell editing, and Pause / Resume / Stop / Retry Failed controls.</p>
-    </td>
-    <td width="50%" valign="top">
-      <h3>Zero-Storage Privacy &amp; Honest Data</h3>
-      <p>No database, no user accounts, no prompt history, and no cloud file storage. Session state lives strictly in ephemeral server RAM (auto-purged after idle TTL) and is wiped immediately when <strong>Clear data immediately after download</strong> is checked. Unavailable attributes are always left cleanly blank — Dataloom never hallucinates or fabricates missing specs.</p>
+    <td width="33%" valign="top">
+      <strong>STEP 03 · Pin &amp; Weave</strong><br /><br />
+      Pin the terracotta <strong>Dataloom</strong> icon, visit <strong>any website</strong>, open the Side Panel, describe what to collect, approve the columns, and download your <code>.xlsx</code> sheet.
     </td>
   </tr>
 </table>
 
+> [!TIP]
+> **Ready Out of the Box:** Dataloom connects automatically to the live shared Render backend (`https://dataloom-backend.onrender.com`) — no API key needed. On the very first click after the free server sleeps, allow ~15–25s while it wakes up. You can also optionally paste your own free Gemini key from [aistudio.google.com/apikey](https://aistudio.google.com/apikey) in **Settings**.
+
 ---
 
-## How Dataloom Works (Visual Workflows)
+## How the Hybrid Blueprint Engine Works
 
-### 1. Hybrid "Learn Once, Extract 1,000s" Sequence Architecture
+Naive AI scrapers burn 1,000+ LLM calls on a 1,000-row catalog. Dataloom learns the site's DOM &amp; filtering rules **once** (~3–4 calls total), then switches to **12-page parallel local extraction** at **0 AI calls per row**:
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-light.svg" />
+    <img alt="Dataloom 3-Phase Hybrid Blueprint Pipeline: Learn Once, 12-Page Parallel Turbo Loop, Excel + Embedded Thumbnails + Instant Wipe" src="docs/assets/architecture-light.svg" width="100%" />
+  </picture>
+</p>
+
+### Key Engineering Highlights
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Self-Healing Site Blueprints</strong><br />
+      Learns JSON-LD keys, specification tables, definition lists, colon-less regex lines, and URL patterns from the first sample page — automatically self-healing missing column rules if Sample #1 was sparse.
+    </td>
+    <td width="50%" valign="top">
+      <strong>3-Layer Head-Noun Semantic Filter</strong><br />
+      Strips trailing <code>fits ...</code> clauses, keeps items whose modifiers name connected parts (e.g., <em>Hydraulic Hose - Lift Cylinder</em>), strictly rejects accessories (<em>Hose Clamp</em>, <em>Tie-Rod Cylinder</em>), verifies ambiguous items in 40-item AI batches, and auto-calibrates for umbrella queries (e.g., <em>"ATV parts"</em>).
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Embedded Excel Thumbnails</strong><br />
+      Extracts primary product images from JSON-LD, OpenGraph, and cards, fetches them in parallel via <strong>Pillow</strong>, and embeds crisp <code>84×84</code> thumbnails directly into <code>.xlsx</code> rows (switching to clickable links above 400 rows to stay lightweight).
+    </td>
+    <td width="50%" valign="top">
+      <strong>Universal Site &amp; Pagination Resilience</strong><br />
+      Handles SSR + React/AJAX SPAs (isolated background/live tabs), query/path/WordPress/AJAX pagination, 40× infinite scroll with empty-scroll stop, multi-row HTML data tables, HTTP 301/302 redirects, nested subcategory auto-upgrade, and Page-1 auto-reset.
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary><strong>View Detailed Technical Sequence &amp; Data-Quality Diagrams (Mermaid)</strong></summary>
 
 ```mermaid
 sequenceDiagram
@@ -148,36 +132,32 @@ sequenceDiagram
     SP->>CS: Capture sanitized DOM snapshot (JSON-LD, tables, links, media)
     CS-->>SP: Compact PageSnapshot
     SP->>API: POST /api/v1/research/plan
-    API->>AI: Call 1 — Generate ResearchPlan & Dynamic Excel Schema
+    API->>AI: Call 1 - Generate ResearchPlan & Dynamic Excel Schema
     AI-->>API: Strategy, Keywords & Editable Columns
     API-->>SP: Preview Plan & Editable Columns
     User->>SP: Customize columns & click Approve & Start Weaving
 
-    Note over CS,AI: Learning & Calibration Phase (~2–3 AI Calls Once per Site)
+    Note over CS,AI: Phase 1 — Learning & Calibration (~2-3 AI Calls Once per Site)
     CS->>API: Submit Listing Page 1 + Sample Detail Page #1
     API->>AI: Evaluate Page 1 & Synthesize SiteExtractionBlueprint
     AI-->>API: Reusable extraction rules, synonyms & exclusions
     API->>API: Self-test & refine rules against Sample #1 (auto-heal if sparse)
 
-    Note over CS,API: Parallel Turbo Phase (0 AI Calls per Row — Scales to 1,000s)
-    loop Until all pages, subcategories, tables & borderline batches finish
+    Note over CS,API: Phase 2 — Parallel Turbo Loop (0 AI Calls per Row)
+    loop Until all pages, subcategories, tables & borderline batches complete
         API-->>CS: batch_navigate (up to 12 URLs + listing_urls tag)
         CS->>CS: Fast-fetch 8x concurrently (auto-fallback to bg/live tab for SPAs)
         CS->>API: POST /api/v1/research/step-batch (with requested_url for redirects)
         API->>API: Blueprint extract (< 1 ms/page), merge previews & dedupe
-        API-->>SP: Live record count, latest item, activity status & stats
+        API-->>SP: Live count, activity status, latest item & diagnostics
     end
 
-    User->>SP: Preview, filter/edit rows & click Download Excel (.xlsx)
+    User->>SP: Filter/edit rows & click Download Excel (.xlsx)
     SP->>API: GET /api/v1/research/{id}/export?format=xlsx&include_images=true&auto_forget=true
-    API->>API: Parallel Pillow thumbnails + Streaming OpenPyXL workbook -> Wipe RAM
+    API->>API: Parallel Pillow 84x84 thumbnails + OpenPyXL workbook -> Wipe RAM
     API-->>SP: .xlsx binary stream (X-Dataloom-Storage: none)
     SP->>User: Local file download -> Side Panel cleared cleanly
 ```
-
----
-
-### 2. Multi-Page Quality, Accuracy & Deduplication Pipeline
 
 ```mermaid
 flowchart TD
@@ -208,7 +188,7 @@ flowchart TD
     TBL --> DED
 
     DED --> VAL{"Field Validation"}
-    VAL -- "Present on Page" --> NRM["Clean Units, Currency, Numbers & Clickable URLs"]
+    VAL -- "Present on Page" --> NRM["Normalize Units, Currency, Numbers & URLs"]
     VAL -- "Unavailable" --> BLK["Leave Cell Blank (Never Fabricated)"]
 
     NRM --> EXP["OpenPyXL Excel (+ Embedded Thumbnails) / CSV / JSON"]
@@ -216,51 +196,54 @@ flowchart TD
     EXP --> WPE["Direct Local Download -> Instant Auto-Forget Wipe"]
 ```
 
+</details>
+
 ---
 
 ## Why Dataloom Stands Out
 
-| Feature | Manual Copy-Paste | Naive AI Scrapers (1 LLM Call/Page) | **Dataloom (Hybrid Blueprint)** |
+| Capability | Manual Copy-Paste | Naive AI Scrapers | **Dataloom (Hybrid Blueprint)** |
 | :--- | :--- | :--- | :--- |
-| **1,000-Item Catalog** | Hours of manual work | 1,000+ AI calls (slow, costly, hits quota) | **~4 AI calls total** + 12-page parallel batches |
-| **Bot-Protected & JS Sites** | Works manually | Cloud scraper IPs often blocked (`403`) | Runs inside **your real Chrome session** with SPA fallback |
-| **Accuracy on Noisy Searches** | Slow visual sorting | Mixes in accessories/related items | **3-layer head-noun & semantic filtering** |
-| **Spreadsheet Schema** | Built by hand | Fixed templates | **100% dynamic & editable** for any prompt |
-| **Product Images in Excel** | Save & insert one by one | Usually text URLs only | **Embedded `84×84` thumbnails** right inside `.xlsx` |
-| **Missing Data Integrity** | Manual checks | Often hallucinates guesses | **Strictly blank** when not on the page |
-| **Privacy & Storage** | Local file | Cloud databases & accounts | **Zero DB · Zero Login · Auto-Forget** |
-| **Install & Cost** | Free | Paid subscriptions / API bills | **`106 KB` Chrome Zip · `$0`** |
+| **1,000-Item Catalog** | Hours of clicking | 1,000+ AI calls · hits quota | **~4 AI calls total** + 12-page batches |
+| **Bot-Protected / JS Sites** | Works manually | Cloud server IPs blocked (`403`) | Runs in **your Chrome session** + SPA tabs |
+| **Accessory Noise Filtering** | Manual sorting | Mixes in related parts | **3-layer head-noun & semantic filter** |
+| **Images in Excel** | Save & insert manually | Text URLs only | **Embedded `84×84` thumbnails** in `.xlsx` |
+| **Missing Spec Honesty** | Manual verification | Often hallucinates guesses | **Strictly blank** — never fabricated |
+| **Privacy & Cost** | Local · Free | Cloud DB · Paid subscriptions | **Zero Storage · Auto-Forget · `$0`** |
 
 ---
 
 ## Works on Any Website (Zero Hardcoding)
 
-Open any website and describe what you want in plain English — Dataloom designs a fresh research plan and Excel sheet every time:
+Open any website and describe what you want in plain English — Dataloom builds a fresh research plan and Excel schema every time:
 
-| Use Case | Example Prompt | Auto-Generated Columns |
+| Domain | Example Prompt | Auto-Generated Excel Columns |
 | :--- | :--- | :--- |
-| **Industrial & Auto Parts** | *"Find all hydraulic hoses on this website and collect product names, item numbers, OEM replacement numbers, hose size, thread size, length, PSI rating, prices, images, and product URLs."* | Product Name, Item Number, OEM Numbers, Hose Size, Thread Size, Length, PSI Rating, Price, Image, Product URL |
-| **Recipes & Food Blogs** | *"Find all recipes containing paneer on this website. Collect recipe names, ingredients, quantities, cooking time, servings, and instructions."* | Recipe Name, Ingredients, Quantities, Cooking Time, Servings, Instructions, Source URL |
-| **Events & Conferences** | *"Find all upcoming events on this website and collect their titles, dates, venues, speakers, and registration links."* | Event Title, Date, Venue, Speakers, Registration Link, Source URL |
-| **Software & SaaS Pricing** | *"Compare all software tools listed on this site with their names, categories, key features, and pricing tiers."* | Tool Name, Category, Key Features, Pricing, Source URL |
-| **Research & Publications** | *"Collect all papers related to transformers on this site with titles, authors, publication dates, abstracts, and links."* | Title, Authors, Date, Abstract, Source URL |
-| **Real Estate & Directories** | *"Find all available commercial properties and collect titles, locations, square footage, prices, photos, and listing URLs."* | Property Title, Location, Area, Price, Image, Listing URL |
+| **Industrial & Auto Parts** | *"Find all hydraulic hoses and collect names, item numbers, OEMs, hose size, NPT, length, PSI, prices, images, and URLs."* | Product Name, Item No., OEM Numbers, Hose Size, NPT, Length, PSI, Price, Image, Product URL |
+| **Recipes & Food Blogs** | *"Find all paneer recipes with ingredients, quantities, cooking time, servings, and instructions."* | Recipe Name, Ingredients, Quantities, Cook Time, Servings, Instructions, Source URL |
+| **Events & Conferences** | *"Find all upcoming events with titles, dates, venues, speakers, and registration links."* | Event Title, Date, Venue, Speakers, Registration Link, Source URL |
+| **Software & SaaS Pricing** | *"Compare all software tools listed on this site with names, categories, key features, and pricing."* | Tool Name, Category, Key Features, Pricing, Source URL |
+| **Research & Publications** | *"Collect all papers on transformers with titles, authors, publication dates, abstracts, and links."* | Title, Authors, Date, Abstract, Source URL |
+| **Real Estate & Directories** | *"Gather all available commercial listings with location, area, price, photos, and listing links."* | Title, Location, Area, Price, Image, Listing URL |
 
 ---
 
 ## Built-In Safety & Responsible Browsing
 
 > [!IMPORTANT]
-> Dataloom is engineered strictly for transparent, ethical, user-controlled research:
-> - **Zero Storage by Design:** No accounts, no database, no persisted prompts or extracted datasets.
-> - **Per-Origin Access Only:** Requests Chrome permission solely for the active site you choose — never inspects unrelated tabs or browsing history.
-> - **Respects All Access Gates:** Immediately pauses and notifies you if a page displays a CAPTCHA, login wall, paywall, or rate limit — never bypasses protections.
-> - **Read-Only Guardrail:** Blocks potentially mutating UI actions (*Buy Now, Checkout, Place Order, Add to Cart, Delete Account*).
-> - **Full Human Control:** Edit columns before scanning, Pause/Resume/Stop/Retry Failed mid-run, and filter, edit, or remove individual rows before downloading.
+> Dataloom is engineered strictly for transparent, user-controlled research:
+> - **Zero Storage by Design:** No accounts, no database, no saved prompts or datasets — RAM is wiped on download or idle TTL.
+> - **Per-Origin Permission Only:** Requests Chrome access solely for the site you choose — never reads unrelated tabs or history.
+> - **Respects All Access Gates:** Pauses immediately if a page presents a CAPTCHA, login wall, paywall, or rate limit — never bypasses protections.
+> - **Read-Only Guardrail:** Blocks mutating actions (*Buy Now, Checkout, Place Order, Add to Cart, Delete Account*).
+> - **Full Human Control:** Edit columns before scanning, Pause / Resume / Stop / Retry Failed anytime, and filter, edit, or delete rows before exporting.
 
 ---
 
-## Repository Structure
+## Repository & Self-Hosting
+
+<details>
+<summary><strong>Repository Structure</strong></summary>
 
 ```text
 Dataloom/
@@ -294,25 +277,24 @@ Dataloom/
 │       └── sidepanel/                     # Terracotta Silk React + TypeScript + Tailwind UI
 │           ├── App.tsx                    # Prompt flow, live status, settings & safe export lifecycle
 │           └── components/                # DataloomLogo, PlanPreview, ProgressView, ResultsExportView
+├── docs/
+│   ├── assets/                            # Adaptive light/dark custom SVG banners & diagrams
+│   └── gemini-setup.md                    # Google AI Studio Free Tier key setup guide
 ├── demo-sites/                            # Two local multi-page HTML test catalogs (Hoses & Recipes)
-├── docs/gemini-setup.md                   # Google AI Studio Free Tier key setup guide
 └── render.yaml                            # 1-click $0 Render Free Tier deployment blueprint
 ```
 
----
-
-## Deploy Your Own Instance for $0
+</details>
 
 <details>
-<summary><strong>Deploy Stateless Backend on Render ($0) + Build Custom Release Zip</strong></summary>
+<summary><strong>Deploy Your Own Instance for $0 (Render + Custom Extension Zip)</strong></summary>
 
-### 1. Deploy Backend on Render ($0 Free Tier)
+### 1. Deploy Stateless Backend on Render ($0 Free Tier)
 1. Get a free Gemini API key (no credit card required) at [aistudio.google.com/apikey](https://aistudio.google.com/apikey) — see [docs/gemini-setup.md](docs/gemini-setup.md).
-2. Open [Render Blueprints](https://dashboard.render.com/blueprints) → **New Blueprint Instance** → connect your fork of this repo (`render.yaml` automatically configures Python `3.13.5` on the Free tier).
-3. Set `GEMINI_API_KEY` and click **Deploy Blueprint**. Copy your service URL (e.g., `https://dataloom-backend.onrender.com`).
+2. Open [Render Blueprints](https://dashboard.render.com/blueprints) → **New Blueprint Instance** → connect your fork of this repo (`render.yaml` configures Python `3.13.5` on the Free plan automatically).
+3. Add your `GEMINI_API_KEY` and click **Deploy Blueprint**. Copy your service URL (e.g., `https://dataloom-backend.onrender.com`).
 
-### 2. Build & Package Your Own Shareable `dataloom-extension.zip`
-Bake your Render backend URL directly into the extension so anyone can install and use it with zero configuration:
+### 2. Package Your Own Shareable `dataloom-extension.zip`
 
 ```powershell
 cd extension
@@ -321,16 +303,12 @@ $env:VITE_API_BASE_URL="https://your-service-name.onrender.com"
 npm run package
 ```
 
-Upload `extension/dataloom-extension.zip` to a **GitHub Release** — your direct download URL is automatically `https://github.com/<user>/<repo>/releases/latest/download/dataloom-extension.zip`.
+Upload `extension/dataloom-extension.zip` to a **GitHub Release** — your direct download URL automatically becomes `https://github.com/<user>/<repo>/releases/latest/download/dataloom-extension.zip`.
 
 </details>
 
----
-
-## Local Development & Automated Testing
-
 <details>
-<summary><strong>Run Backend, Extension & Local Demo Sites Locally</strong></summary>
+<summary><strong>Local Development & Automated Testing (37 Tests)</strong></summary>
 
 ### 1. Backend API (`http://127.0.0.1:8000`)
 
@@ -343,7 +321,7 @@ pip install -r requirements.txt
 # Run all 37 automated tests
 pytest -v
 
-# Start server (runs in offline Dev Mock Mode by default; add GEMINI_API_KEY in .env for live Gemini)
+# Start server (offline Dev Mock Mode by default; add GEMINI_API_KEY in .env for live Gemini)
 uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
