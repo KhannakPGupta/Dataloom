@@ -30,10 +30,10 @@
 
 [See the Side Panel](#-see-the-side-panel-flow) ·
 [Install in 30s](#-install-in-chrome-3-steps--30-seconds) ·
-[Hybrid Architecture](#-how-the-hybrid-blueprint-engine-works) ·
+[Architecture & Flowcharts](#-technical-workflow--architecture-diagrams) ·
 [Why Dataloom](#-why-dataloom-stands-out) ·
 [Any-Website Prompts](#-works-on-any-website-zero-hardcoding) ·
-[Self-Host Free ($0)](#-deploy-your-own-instance-for-0)
+[Self-Host Free ($0)](#-repository--self-hosting)
 
 </div>
 
@@ -117,8 +117,11 @@ Naive AI scrapers burn 1,000+ LLM calls on a 1,000-row catalog. Dataloom learns 
   </tr>
 </table>
 
-<details>
-<summary><strong>View Detailed Technical Sequence &amp; Data-Quality Diagrams (Mermaid)</strong></summary>
+---
+
+## Technical Workflow & Architecture Diagrams
+
+### 1. End-to-End Hybrid Blueprint Sequence (Chrome Extension ↔ FastAPI ↔ Gemini)
 
 ```mermaid
 sequenceDiagram
@@ -159,6 +162,10 @@ sequenceDiagram
     SP->>User: Local file download -> Side Panel cleared cleanly
 ```
 
+---
+
+### 2. Multi-Page Extraction, Resilience & Zero-Storage Pipeline
+
 ```mermaid
 flowchart TD
     START["Active Webpage (Search / Category / Homepage / Table)"] --> P1{"On Page 2+?"}
@@ -168,35 +175,51 @@ flowchart TD
 
     SCAN --> TYPE{"Page Type"}
     TYPE -- "Multi-Row HTML Data Table" --> TBL["Extract All Rows Directly (Shared-URL Safe)"]
-    TYPE -- "Listing / Subcategory / Infinite Scroll" --> FLT{"3-Layer Semantic Filter"}
+    TYPE -- "Listing / Subcategory / Infinite Scroll" --> FLT["3-Layer Semantic Filter"]
 
-    FLT -- "Sidebar / Toolbar / Excluded Accessory" --> SKP["Skipped (Logged)"]
-    FLT -- "Ambiguous / Short-Named Item" --> BRD["Batched Borderline AI Verifier (40/call)"]
-    FLT -- "Clear Match / Learned Synonym" --> QUE["Queue Detail URL + Listing Preview & Thumbnail"]
-    BRD -- "Approved" --> QUE
-
-    SCAN --> PAG["Discover Next Page, Backup Anchors, AJAX Clicks or Infinite Scroll"]
+    FLT --> QUE["Queue Verified Detail URLs + Previews & Thumbnails"]
+    SCAN --> PAG["Discover Pagination (Query / Path / AJAX / 40x Infinite Scroll + Backup Anchors)"]
     PAG --> QUE
 
-    QUE --> FET["Parallel Fast-Fetch (8x) + Redirect Tracking + SPA Tab Fallback"]
-    FET --> SUB{"Actually a Nested Subcategory?"}
-    SUB -- "Yes" --> SCAN
+    QUE --> FET{"SSR Fast-Fetch (8x)"}
+    FET -- "Static / SSR HTML" --> SUB{"Actually a Nested Subcategory?"}
+    FET -- "Empty JS SPA Shell" --> SPA["Isolated Background / Live Chrome Tab Render"]
+    SPA --> SUB
+
+    SUB -- "Yes (Auto-Upgraded)" --> SCAN
     SUB -- "No (Detail Page)" --> EXT["Blueprint Local Extract + Multi-Sample Self-Heal"]
 
     EXT --> MRG["Merge Listing Preview + Detail Specs + Primary Image"]
-    MRG --> DED["Deduplicate (SKU / Entity Key / dedupe_url_key)"]
+    MRG --> DED["Deduplicate (SKU / Entity Key / dedupe_url_key + Redirect Tracking)"]
     TBL --> DED
 
     DED --> VAL{"Field Validation"}
-    VAL -- "Present on Page" --> NRM["Normalize Units, Currency, Numbers & URLs"]
-    VAL -- "Unavailable" --> BLK["Leave Cell Blank (Never Fabricated)"]
+    VAL -- "Value Present" --> NRM["Normalize Units, Currency, Numbers & Clickable URLs"]
+    VAL -- "Not on Page" --> BLK["Leave Cell Blank (Never Fabricated)"]
 
-    NRM --> EXP["OpenPyXL Excel (+ Embedded Thumbnails) / CSV / JSON"]
+    NRM --> EXP["OpenPyXL Excel (+ Embedded 84x84 Pillow Thumbnails) / CSV / JSON"]
     BLK --> EXP
-    EXP --> WPE["Direct Local Download -> Instant Auto-Forget Wipe"]
+    EXP --> WPE["Direct Local Download -> Instant Auto-Forget RAM Wipe"]
 ```
 
-</details>
+---
+
+### 3. 3-Layer Head-Noun Semantic Filtering Flowchart
+
+```mermaid
+flowchart LR
+    LINK["Candidate Product Link (Title + URL + Snippet)"] --> STRIP["Strip Trailing Compatibility Clause ('fits ...' / 'compatible with ...')"]
+    STRIP --> L1{"Layer 1: Head-Noun Exclusion Check"}
+
+    L1 -- "Excluded Accessory Head Noun (e.g. 'Hose Clamp', 'Tie-Rod Cylinder', 'Hydraulic Tube')" --> DROP["Skip Noise (0 AI Calls)"]
+    L1 -- "Passes (Modifiers Before Target Noun Kept, e.g. 'Cylinder Rod Hydraulic Hose')" --> L2{"Layer 2: Keyword / Synonym Match"}
+
+    L2 -- "Clear Match or Learned Synonym" --> KEEP["Queue Detail Page (0 AI Calls)"]
+    L2 -- "Ambiguous / Short-Named Item (e.g. 'Lift Cylinder Hose', 'Multi-Power Hose')" --> L3["Layer 3: Batched Borderline AI Verifier (40 Items / Call)"]
+
+    L3 -- "Confirmed Match" --> KEEP
+    L3 -- "Not Target Entity (e.g. 'Radiator Hose', 'A/C Hose')" --> DROP
+```
 
 ---
 
