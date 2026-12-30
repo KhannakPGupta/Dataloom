@@ -1,9 +1,9 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.svg" />
-  <img alt="Dataloom — Autonomous AI Website Research & Excel Extraction in Chrome Side Panel" src="docs/assets/hero-light.svg" width="100%" />
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg?v=2" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.svg?v=2" />
+  <img alt="Dataloom — Autonomous AI Website Research & Excel Extraction in Chrome Side Panel" src="docs/assets/hero-light.svg?v=2" width="100%" />
 </picture>
 
 <br /><br />
